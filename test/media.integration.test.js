@@ -1,3 +1,5 @@
+const nativeFetch = globalThis.fetch;
+const fetch = (url, options = {}) => nativeFetch(url, { ...options, headers: { 'X-LGS-Request': '1', ...options.headers } });
 // Test automatici Node.js: prepara dati o servizi di prova e verifica gli esiti tramite asserzioni.
 // Mock e contesti isolati sostituiscono le risorse previste dalla prova; le pulizie registrate ripristinano lo
 // stato al termine.
@@ -189,7 +191,8 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     assert.equal((await fetch(base + '/api/chiamate/ice')).status, 401);
     // ice: Risultato della richiesta HTTP attesa prima di proseguire.
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.
-    const ice = await fetch(base + '/api/chiamate/ice', { headers: { Cookie: member } });
+    assert.equal((await fetch(base + '/api/chiamate/ice', { headers: { Cookie: member } })).status, 403);
+    const ice = await fetch(base + '/api/chiamate/ice', { headers: { Cookie: admin } });
     assert.equal(ice.status, 200);
     assert.match(ice.headers.get('cache-control'), /no-store/);
     // iceServers: Server STUN/TURN usati dal browser per trovare i percorsi di rete della chiamata.
@@ -368,6 +371,11 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     assert.equal(new Set([...older.messages, ...messages].map(message => message.id)).size, 58);
 
     // disconnected: Risultato della chiamata once, riutilizzato nelle istruzioni successive.
+    const deniedCall = await socket.timeout(3000).emitWithAck('webrtc_offer', {
+        targetId: users[1].id, sdp: { type: 'offer', sdp: 'v=0' }
+    });
+    assert.ok(deniedCall.errore);
+
     const disconnected = once(socket, 'disconnect');
     // demoted: Risultato della richiesta HTTP attesa prima di proseguire.
     const demoted = await fetch(base + '/api/admin/utenti/' + users[0].id, {
@@ -385,4 +393,45 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     assert.equal((await fetch(base + '/api/profilo', { headers: { Cookie: coach } })).status, 401);
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.
     assert.equal((await fetch(base + url, { headers: { Cookie: member } })).status, 404);
+    // Server-side authorization, relay gating, logout, and erasure through real HTTP/Socket.IO.
+    const memberSocket = io(base, { transports: ['websocket'], extraHeaders: { Cookie: member }, reconnection: false });
+    const adminSocket = io(base, { transports: ['websocket'], extraHeaders: { Cookie: admin }, reconnection: false });
+    t.after(() => { memberSocket.close(); adminSocket.close(); });
+    await Promise.all([once(memberSocket, 'connect'), once(adminSocket, 'connect')]);
+    const incoming = once(memberSocket, 'webrtc_offer');
+    const callAck = await adminSocket.timeout(3000).emitWithAck('webrtc_offer', {
+        targetId: users[1].id, sdp: { type: 'offer', sdp: 'v=0' }
+    });
+    assert.equal(callAck.ok, true);
+    const [offer] = await incoming;
+    assert.equal((await fetch(base + '/api/chiamate/ice', { headers: { Cookie: member } })).status, 200);
+    const renegotiation = once(adminSocket, 'webrtc_offer');
+    assert.equal((await memberSocket.timeout(3000).emitWithAck('webrtc_offer', {
+        targetId: offer.callerId, sdp: { type: 'offer', sdp: 'v=0' }
+    })).ok, true);
+    await renegotiation;
+    const adminDisconnected = once(adminSocket, 'disconnect');
+    assert.equal((await fetch(base + '/api/logout', { method: 'POST', headers: { Cookie: admin } })).status, 200);
+    await adminDisconnected;
+    assert.equal((await fetch(base + '/api/chiamate/ice', { headers: { Cookie: member } })).status, 403);
+    const profileDelete = body => fetch(base + '/api/profilo', { method: 'DELETE', headers: {
+        Cookie: member, 'Content-Type': 'application/json'
+    }, body: JSON.stringify(body) });
+    assert.equal((await nativeFetch(base + '/api/profilo', { method: 'DELETE', headers: {
+        Cookie: member, 'Content-Type': 'application/json'
+    }, body: JSON.stringify({ password, confirmation: 'ELIMINA' }) })).status, 403);
+    assert.equal((await profileDelete({ password, confirmation: 'no' })).status, 400);
+    assert.equal((await profileDelete({ password: 'wrong', confirmation: 'ELIMINA' })).status, 403);
+    const secondMemberSession = await login(base, 'member@example.test', password);
+    const memberDisconnected = once(memberSocket, 'disconnect');
+    const erased = await profileDelete({ password, confirmation: 'ELIMINA' });
+    assert.equal(erased.status, 200, await erased.clone().text());
+    assert.equal((await erased.json()).file_cleanup_pending, false);
+    await memberDisconnected;
+    for (const cookie of [member, secondMemberSession]) {
+        assert.equal((await fetch(base + '/api/profilo', { headers: { Cookie: cookie } })).status, 401);
+    }
+    assert.equal((await sql.query('SELECT COUNT(*) AS n FROM users WHERE id = ?', [users[1].id]))[0][0].n, 0);
+    await assert.rejects(fs.access(path.join(env.MEDIA_DIR, propic)), { code: 'ENOENT' });
+
 });

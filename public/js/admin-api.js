@@ -4,6 +4,9 @@
 window.app = window.app || {};
 
 window.app.adminApi = {
+    callTraffic() {
+        return window.app.apiRequest('/api/admin/chiamate/traffico');
+    },
     // listUsers: Richiede al backend l’elenco degli utenti per l’amministratore.
     // Restituisce la Promise della richiesta al backend, con i dati oppure un errore per il chiamante.
     listUsers() {

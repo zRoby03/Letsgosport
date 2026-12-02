@@ -5,6 +5,7 @@
 const { createHmac } = require('node:crypto');
 // axios: Axios invia richieste HTTP ai servizi esterni e supporta timeout ed errori di risposta.
 const axios = require('axios');
+const { turnTrafficBudget, budgetEnabled } = require('./turn-traffic');
 
 // turnError: Costruisce un errore TURN con codice e stato HTTP, senza includere credenziali del provider.
 // Riceve: code (codice tecnico dell’errore); status (codice HTTP).
@@ -55,6 +56,7 @@ async function getIceServers(user) {
     if (keyId || apiToken) {
         // Rifiuta lo stato non valido sollevando l’errore previsto, senza proseguire con le operazioni successive.
         if (!/^[a-f0-9]{32}$/i.test(keyId) || !apiToken) throw turnError('TURN_INVALID_CONFIGURATION');
+        const budgetTicket = budgetEnabled() ? await turnTrafficBudget.authorize() : null;
         // data: Risposta JSON del provider TURN da interpretare e validare.
         let data;
         try {
@@ -100,6 +102,7 @@ async function getIceServers(user) {
         if (!servers.some(server => server.urls.some(url => /^turns?:/i.test(url)))) {
             throw turnError('TURN_INVALID_RESPONSE');
         }
+        if (budgetTicket) await turnTrafficBudget.register(servers, user.id, budgetTicket, ttl);
         return servers;
     }
 

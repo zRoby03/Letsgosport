@@ -8,6 +8,7 @@ const router = express.Router();
 // db: Importa il modulo locale. Configura il pool MySQL/TiDB condiviso: le connessioni vengono riutilizzate invece
 // di aprirne una per richiesta.
 const db = require('../config/db');
+const { turnTrafficBudget } = require('../config/turn-traffic');
 // uploadCopertina: Importa il modulo locale. Multer legge i form multipart; questo modulo controlla estensioni,
 // MIME, firme dei file e salvataggio.
 const { uploadCopertina } = require('../config/upload');
@@ -15,6 +16,7 @@ const { uploadCopertina } = require('../config/upload');
 // hasCurrentRole: Confronta il ruolo nella sessione con quello attuale nel database; restituisce true solo se
 // coincidono.
 const { deleteUserSessions, hasCurrentRole } = require('../utils/session-access');
+const { eraseAccount, drainMediaDeletionQueue } = require('../utils/account-deletion');
 // removeUploadedFile: Rimuove un upload generato dall’applicazione; restituisce l’esito senza propagare errori di
 // cancellazione.
 // removeUploadedFileIfUnused: Cancella il file soltanto se è un upload riconosciuto e non risultano riferimenti
@@ -47,6 +49,12 @@ async function checkAdmin(req, res, next) {
     }
     next();
 }
+
+// I consumi sono visibili soltanto agli amministratori ancora autorizzati nel database.
+router.get('/chiamate/traffico', checkAdmin, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await turnTrafficBudget.refresh());
+});
 
 // parseRouteId: Valida l’identificativo nel percorso HTTP; restituisce l’id oppure risponde con errore e
 // restituisce null.
@@ -280,7 +288,7 @@ router.put('/utenti/:id/reset-propic', async (req, res) => {
         res.json({ messaggio: 'Foto profilo rimossa.' });
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore reset immagine:', error.code || error.message);
+        console.error('Errore reset immagine:', error.code || error.name);
         res.status(500).json({ errore: 'Errore durante il reset immagine.' });
     }
 });
@@ -298,33 +306,13 @@ router.delete('/utenti/:id', async (req, res) => {
     }
 
     try {
-        // result: Risultato dell’operazione asincrona, disponibile dopo il completamento della Promise.
-        // Esegue la callback passata all’operazione, utilizzando i parametri forniti dal chiamante.
-        // Riceve: connection (connessione usata nell’operazione); user (dati dell’utente).
-        // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
-        const result = await modificaUtente(userId, async (connection, user) => {
-            // attachments: Dati restituiti dal database al completamento della query.
-            // Legge i dati necessari dal database; i segnaposto ? ricevono i valori separati dai parametri.
-            const [attachments] = await connection.execute(
-                'SELECT file_url FROM messages WHERE user_id = ? AND file_url IS NOT NULL',
-                [userId]
-            );
-            // Elimina i record individuati dalle condizioni della query; i segnaposto ? ricevono i valori separati dai
-            // parametri.
-            await connection.execute('DELETE FROM users WHERE id = ?', [userId]);
-            return { revoke: true, oldImage: user.propic, attachments };
-        });
-        if (!result) return res.status(404).json({ errore: 'Utente non trovato.' });
+        await eraseAccount(db, userId, async () => true, { administrative: true });
         req.app.locals.revokeUserSockets(userId);
-        removeUploadedFileIfUnused(result.oldImage, db);
-        // Applica l’operazione del blocco a ciascun elemento della raccolta.
-        // Riceve: row (riga del risultato).
-        result.attachments.forEach(row => removeUploadedFileIfUnused(row.file_url, db));
-        res.json({ messaggio: 'Utente eliminato definitivamente.' });
+        let pending = true;
+        try { pending = (await drainMediaDeletionQueue(db)) > 0; } catch { /* durable queue */ }
+        res.json({ messaggio: 'Utente e dati associati eliminati.', file_cleanup_pending: pending });
     } catch (error) {
-        // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore cancellazione utente:', error.code || error.message);
-        res.status(500).json({ errore: 'Errore durante la cancellazione.' });
+        res.status(error.status || 503).json({ errore: 'Eliminazione non completata. Riprova.' });
     }
 });
 
@@ -469,7 +457,7 @@ router.delete('/corsi/:id', async (req, res) => {
         res.json({ messaggio: 'Corso eliminato.' });
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore cancellazione corso:', error.code || error.message);
+        console.error('Errore cancellazione corso:', error.code || error.name);
         res.status(500).json({ errore: 'Errore durante la cancellazione.' });
     }
 });
@@ -587,7 +575,7 @@ router.delete('/gare/:id', async (req, res) => {
         res.json({ messaggio: 'Gara eliminata.' });
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore cancellazione gara:', error.code || error.message);
+        console.error('Errore cancellazione gara:', error.code || error.name);
         res.status(500).json({ errore: 'Errore durante la cancellazione della gara.' });
     }
 });

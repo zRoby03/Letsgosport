@@ -26,6 +26,21 @@ let chiamataInCorso = false;
 let callAttempt = null;
 // remoteVideoEnabled: Stato video dichiarato dall’altro partecipante tramite signaling.
 let remoteVideoEnabled = false;
+// Controlla il percorso effettivo prima di chiudere: una chiamata diretta non usa il budget TURN.
+socket.on('turn_budget_exhausted', async () => {
+    const connection = peerConnection;
+    if (!chiamataInCorso || !connection?.getStats) return;
+    try {
+        const report = await connection.getStats();
+        if (connection !== peerConnection || !chiamataInCorso) return;
+        if (window.callView?.connectionInfo(report).path === 'turn') {
+            app.mostraNotifica?.('Quota mensile del relay esaurita. La chiamata è stata terminata.', 'warning');
+            app.chiudiChiamata();
+        }
+    } catch {
+        // La revoca interrompe comunque il relay; non chiudere una connessione di cui non conosciamo il percorso.
+    }
+});
 // localDescriptionSent: Indica se la descrizione locale è già stata inoltrata prima dei candidati ICE.
 let localDescriptionSent = false;
 // incomingCandidates: Candidati ICE ricevuti in anticipo, in attesa della descrizione remota.
@@ -817,6 +832,10 @@ Object.assign(window.app, {
     // avviaChiamata: Prepara la chiamata in uscita, acquisisce l’audio e invia l’offerta SDP al destinatario.
     // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
     async avviaChiamata() {
+        if (window.app.mioRuolo !== 'ADMIN') {
+            this.mostraNotifica?.('Solo gli amministratori possono avviare chiamate.', 'warning');
+            return;
+        }
         if (
             chiamataInCorso || targetChiamataId ||
             typeof window.stanzaAttuale !== 'string' ||

@@ -57,6 +57,7 @@ Object.assign(window.app, {
         const timeoutId = setTimeout(() => controller.abort(), timeout);
         // requestHeaders: Intestazioni HTTP preparate per la richiesta fetch.
         const requestHeaders = new Headers(headers);
+        requestHeaders.set('X-LGS-Request', '1');
         // requestBody: Corpo HTTP da inviare, eventualmente serializzato come JSON.
         let requestBody = body;
 

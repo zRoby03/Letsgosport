@@ -18,7 +18,7 @@ const USER_ROLES = new Set(['ADMIN', 'COACH', 'PARTNER']);
 function parsePositiveId(value) {
     // id: Valore convertito o normalizzato prima del suo utilizzo.
     const id = Number(value);
-    return Number.isInteger(id) && id > 0 ? id : null;
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 // cleanText: Converte e rifinisce il testo, controllando obbligatorietà e lunghezze; distingue assenza valida e
@@ -31,7 +31,8 @@ function cleanText(value, { min = 0, max = 255, required = false } = {}) {
     }
 
     // text: Valore convertito o normalizzato prima del suo utilizzo.
-    const text = String(value).trim();
+    if (typeof value !== 'string') return null;
+    const text = value.trim();
     if (required && text.length < Math.max(1, min)) return null;
     if (text.length < min || text.length > max) return null;
     return text;
@@ -269,7 +270,7 @@ function validateRegistration(body = {}) {
     // recaptchaToken: Risposta del controllo reCAPTCHA da verificare sul backend.
     const recaptchaToken = validateRecaptchaToken(body.recaptchaToken);
 
-    if (!nome || !cognome || !email || password.length < 8 || password.length > 72) {
+    if (!nome || !cognome || !email || password.length < 8 || Buffer.byteLength(password, 'utf8') > 72) {
         return { error: 'Dati di registrazione non validi.' };
     }
     // Gestisce questo caso di ingresso o di stato con l’esito anticipato indicato nel ramo.

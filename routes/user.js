@@ -11,6 +11,11 @@ const router = express.Router();
 // db: Importa il modulo locale. Configura il pool MySQL/TiDB condiviso: le connessioni vengono riutilizzate invece
 // di aprirne una per richiesta.
 const db = require('../config/db');
+const bcrypt = require('bcrypt');
+const { eraseAccount, drainMediaDeletionQueue } = require('../utils/account-deletion');
+const { createKeyLimiter } = require('../utils/security');
+const allowDeletion = createKeyLimiter(5, 15 * 60 * 1000);
+const allowRelay = createKeyLimiter(15, 60000);
 // uploadProfilo: Importa il modulo locale. Multer legge i form multipart; questo modulo controlla estensioni,
 // MIME, firme dei file e salvataggio.
 // uploadChat: Importa il modulo locale. Multer legge i form multipart; questo modulo controlla estensioni, MIME,
@@ -58,6 +63,10 @@ function requireAuth(req, res, next) {
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
 // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
 router.get('/chiamate/ice', requireAuth, async (req, res) => {
+    if (!allowRelay(req.session.utenteLoggato.id)) return res.status(429).json({ errore: 'Troppe richieste relay.' });
+    if (!req.app.locals.canUseCallRelay(req.session.utenteLoggato)) {
+        return res.status(403).json({ errore: 'Il relay è disponibile solo per chiamate autorizzate da un admin.' });
+    }
     res.set('Cache-Control', 'no-store');
     try {
         // iceServers: Server STUN/TURN usati dal browser per trovare i percorsi di rete della chiamata.
@@ -65,9 +74,15 @@ router.get('/chiamate/ice', requireAuth, async (req, res) => {
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
         console.error('Configurazione chiamate:', error.code || 'TURN_ERROR');
-        res.status(error.status || 503).json({ errore: error.status === 403
+        const quotaMessage = error.code === 'TURN_TRAFFIC_EXHAUSTED'
+            ? 'Quota mensile del relay chiamate esaurita. È disponibile solo il collegamento diretto.'
+            : error.code === 'TURN_TRAFFIC_NEW_CALLS_BLOCKED'
+                ? 'Le nuove connessioni relay sono sospese per il consumo mensile. Provo il collegamento diretto.'
+                : /^TURN_TRAFFIC_/.test(error.code || '')
+                    ? 'Verifica consumi non disponibile: relay sospeso. Provo il collegamento diretto.' : null;
+        res.status(error.status || 503).json({ errore: quotaMessage || (error.status === 403
             ? 'Questo account non è abilitato al relay delle chiamate.'
-            : 'Servizio di connessione per le chiamate temporaneamente non disponibile. Riprova.' });
+            : 'Servizio di connessione per le chiamate temporaneamente non disponibile. Riprova.') });
     }
 });
 
@@ -114,7 +129,7 @@ async function requireChatUploadAccess(req, res, next) {
         next();
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore autorizzazione upload chat:', error.code || error.message);
+        console.error('Errore autorizzazione upload chat:', error.code || error.name);
         res.status(500).json({ errore: 'Errore autorizzazione upload.' });
     }
 }
@@ -344,7 +359,7 @@ router.post('/profilo/propic', requireAuth, uploadProfilo, async (req, res) => {
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
         removeUploadedFile(req.file);
-        console.error('Errore aggiornamento foto profilo:', error.code || error.message);
+        console.error('Errore aggiornamento foto profilo:', error.code || error.name);
         res.status(500).json({ errore: 'Errore database.' });
     }
 });
@@ -570,18 +585,39 @@ router.get('/chat/stanze', (req, res) => {
     // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
     db.query(fullQuery, [...params, user.id, user.id, user.id, user.ruolo], async (err, results) => {
         if (err) {
-            console.error("Errore caricamento stanze chat:", err);
+            console.error("Errore caricamento stanze chat:", err.code || err.name);
             return res.status(500).json({ errore: 'Errore caricamento stanze.' });
         }
         try {
             res.json(await preparaStanzeChat(results, user));
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-            console.error("Errore conteggio partecipanti:", error);
+            console.error("Errore conteggio partecipanti:", error.code || error.name);
             res.status(500).json({ errore: 'Errore conteggio partecipanti.' });
         }
     });
 });
 
 // Espone i metodi e i valori che gli altri moduli possono importare tramite require.
+router.delete('/profilo', requireAuth, async (req, res) => {
+    const userId = req.session.utenteLoggato.id;
+    if (!allowDeletion(userId)) return res.status(429).json({ errore: 'Troppi tentativi. Riprova più tardi.' });
+    if (req.body?.confirmation !== 'ELIMINA' || typeof req.body.password !== 'string'
+        || !req.body.password || req.body.password.length > 256) {
+        return res.status(400).json({ errore: 'Inserisci la password e scrivi ELIMINA per confermare.' });
+    }
+    try {
+        await eraseAccount(db, userId, hash => bcrypt.compare(req.body.password, hash));
+    } catch (error) {
+        return res.status(error.status || 503).json({ errore: error.status ? error.message
+            : 'Eliminazione non completata. Riprova: i dati non sono stati cancellati parzialmente.' });
+    }
+    req.app.locals.revokeUserSockets(userId);
+    await new Promise(resolve => req.session.destroy(() => resolve()));
+    res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
+    let pending = true;
+    try { pending = (await drainMediaDeletionQueue(db)) > 0; } catch { /* durable queue */ }
+    res.json({ messaggio: 'Account e dati applicativi eliminati.', file_cleanup_pending: pending });
+});
+
 module.exports = router;

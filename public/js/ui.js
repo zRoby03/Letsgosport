@@ -192,6 +192,7 @@ Object.assign(window.app, {
 
         document.body.classList.toggle('chat-page-active', idPagina === 'chat');
         document.body.dataset.currentPage = idPagina;
+        if (idPagina !== 'admin') this.fermaMonitoraggioTrafficoChiamate?.();
         if (idPagina !== 'chat') this.fermaRegistrazioneVocale?.(true);
         else {
             window.scrollTo(0, 0);
@@ -210,6 +211,7 @@ Object.assign(window.app, {
         if (idPagina === 'gare') this.caricaGare();
         
         if (idPagina === 'admin') {
+            this.avviaMonitoraggioTrafficoChiamate?.();
             if(typeof this.caricaGestioneUtenti === 'function') this.caricaGestioneUtenti();
             if(typeof this.caricaTendinaCoaches === 'function') this.caricaTendinaCoaches();
             if(typeof this.caricaAdminCorsi === 'function') this.caricaAdminCorsi();

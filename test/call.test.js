@@ -20,7 +20,8 @@ function callContext() {
     const app = {};
     // window: Oggetto che raccoglie i dati e le opzioni utilizzati nel blocco.
     // on: Simula il metodo on senza eseguire operazioni reali.
-    const window = { app, socket: { on() {} } };
+    const socketEvents = {};
+    const window = { app, socket: { on(name, handler) { socketEvents[name] = handler; } } };
     // MediaStream: raggruppa stato e metodi del registro; ogni istanza mantiene i propri dati.
     class MediaStream {
         // constructor: Simula constructor sul flusso multimediale del test, senza usare periferiche reali.
@@ -48,7 +49,7 @@ function callContext() {
     }
     // context: Ambiente JavaScript isolato o contesto di lavoro preparato dal blocco.
     const context = vm.createContext({
-        window, app, MediaStream,
+        window, app, MediaStream, socketEvents,
         // addEventListener: Simula il metodo addEventListener senza eseguire operazioni reali.
         // getElementById: Restituisce l’elemento del DOM simulato associato all’id richiesto.
         document: { readyState: 'loading', addEventListener() {}, getElementById() { return null; } },
@@ -60,6 +61,19 @@ function callContext() {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/call.js'), 'utf8'), context);
     return context;
 }
+
+test('la quota chiude una chiamata relay e conserva una chiamata diretta', async () => {
+    for (const route of ['turn', 'direct', null]) {
+        const context = callContext();
+        let closed = 0;
+        context.app.chiudiChiamata = () => { closed++; };
+        context.app.mostraNotifica = () => {};
+        context.window.callView = { connectionInfo: () => ({ path: route }) };
+        vm.runInContext('chiamataInCorso = true; peerConnection = { getStats: async () => new Map() };', context);
+        await context.socketEvents.turn_budget_exhausted();
+        assert.equal(closed, route === 'turn' ? 1 : 0);
+    }
+});
 
 // Esegue il caso di prova dichiarato; le asserzioni confrontano il risultato con quello atteso.
 // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.

@@ -277,7 +277,28 @@ function singleUpload(middleware, fieldName) {
                     req.file = undefined;
                     return res.status(400).json({ errore: 'Contenuto del file non valido.' });
                 }
-                await storeMedia(file);
+                if (req.session?.utenteLoggato?.id) {
+                    const db = require('./db');
+                    const connection = await db.promise().getConnection();
+                    try {
+                        await connection.beginTransaction();
+                        const [[user]] = await connection.execute('SELECT id FROM users WHERE id = ? FOR UPDATE', [req.session.utenteLoggato.id]);
+                        if (!user) throw new Error('Account non disponibile.');
+                        // Record first: deletion can recover an upload even after a storage timeout.
+                        await connection.execute('INSERT INTO user_media_uploads (user_id, filename) VALUES (?, ?)', [user.id, file.filename]);
+                        try { await storeMedia(file); }
+                        catch (error) {
+                            await connection.commit();
+                            throw error;
+                        }
+                        await connection.commit();
+                    } catch (error) {
+                        await connection.rollback();
+                        throw error;
+                    } finally { connection.release(); }
+                } else {
+                    await storeMedia(file);
+                }
             } catch (error) {
                 // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
                 req.file = undefined;

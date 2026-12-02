@@ -4,6 +4,7 @@
 // db: Importa il modulo locale. Configura il pool MySQL/TiDB condiviso: le connessioni vengono riutilizzate invece
 // di aprirne una per richiesta.
 const db = require('../config/db');
+const { createHash } = require('node:crypto');
 // parsePositiveSafeId: Converte un valore in intero positivo rappresentabile senza perdita di precisione oppure
 // restituisce null.
 const { parsePositiveSafeId } = require('./socket-security');
@@ -28,6 +29,10 @@ async function hasCurrentRole(user) {
 // Riceve: connection (connessione usata nell’operazione); userId (id dell’utente).
 // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
 async function deleteUserSessions(connection, userId) {
+    await connection.execute(`INSERT INTO session_write_guards (session_hash, revoked, expires)
+        SELECT SHA2(session_id, 256), 1, expires FROM sessions
+        WHERE JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(data), data, '{}'), '$.utenteLoggato.id')) = ?
+        ON DUPLICATE KEY UPDATE revoked = 1, expires = GREATEST(session_write_guards.expires, VALUES(expires))`, [String(userId)]);
     // Elimina i record individuati dalle condizioni della query; i segnaposto ? ricevono i valori separati dai
     // parametri.
     await connection.execute(
@@ -37,4 +42,51 @@ async function deleteUserSessions(connection, userId) {
 }
 
 // Espone i metodi e i valori che gli altri moduli possono importare tramite require.
-module.exports = { deleteUserSessions, hasCurrentRole };
+function guardSessionWrites(store, database = db) {
+    const originalSet = store.set.bind(store);
+    const originalDestroy = store.destroy.bind(store);
+    const hashSession = value => createHash('sha256').update(value).digest('hex');
+    store.destroy = (sessionId, callback = () => {}) => {
+        return database.promise().execute(`INSERT INTO session_write_guards (session_hash, revoked, expires) VALUES (?, 1, ?)
+            ON DUPLICATE KEY UPDATE revoked = 1, expires = GREATEST(expires, VALUES(expires))`,
+        [hashSession(sessionId), Math.floor(Date.now() / 1000) + 86400])
+            .then(() => originalDestroy(sessionId, callback), callback);
+    };
+    store.set = (sessionId, data, callback = () => {}) => {
+        const user = data.utenteLoggato;
+        if (!user) return originalSet(sessionId, data, callback);
+        return (async () => {
+            const connection = await database.promise().getConnection();
+            try {
+                await connection.beginTransaction();
+                // Serializes session saves with account deletion and role changes.
+                const [[current]] = await connection.execute('SELECT ruolo FROM users WHERE id = ? FOR SHARE', [user.id]);
+                if (current?.ruolo === user.ruolo) {
+                    const expires = Math.floor((data.cookie?.expires ? new Date(data.cookie.expires).getTime() : Date.now() + 86400000) / 1000);
+                    const sessionHash = hashSession(sessionId);
+                    await connection.execute('INSERT IGNORE INTO session_write_guards (session_hash, revoked, expires) VALUES (?, 0, ?)', [sessionHash, expires]);
+                    const [[guard]] = await connection.execute('SELECT revoked FROM session_write_guards WHERE session_hash = ? FOR UPDATE', [sessionHash]);
+                    if (!guard.revoked) {
+                        await connection.execute('UPDATE session_write_guards SET expires = GREATEST(expires, ?) WHERE session_hash = ?', [expires, sessionHash]);
+                        await connection.execute('INSERT INTO sessions (session_id, expires, data) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE expires = VALUES(expires), data = VALUES(data)',
+                            [sessionId, expires, JSON.stringify(data)]);
+                    }
+                }
+                await connection.commit();
+            } catch (error) {
+                await connection.rollback();
+                throw error;
+            } finally { connection.release(); }
+        })().then(() => callback(null), callback);
+    };
+}
+
+async function isSocketSessionCurrent(store, sessionId, user, checkRole = hasCurrentRole) {
+    const stored = await new Promise((resolve, reject) => store.get(sessionId,
+        (error, value) => error ? reject(error) : resolve(value)));
+    return Boolean(stored?.utenteLoggato?.id === user.id
+        && (!stored.cookie?.expires || new Date(stored.cookie.expires).getTime() > Date.now())
+        && stored.utenteLoggato.ruolo === user.ruolo && await checkRole(user));
+}
+
+module.exports = { deleteUserSessions, hasCurrentRole, guardSessionWrites, isSocketSessionCurrent };

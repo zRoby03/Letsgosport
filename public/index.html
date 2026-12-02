@@ -15,27 +15,26 @@
     <!-- Carica il foglio di stile css/tokens.css. Il parametro di versione distingue l’asset nella cache. -->
     <link rel="stylesheet" href="css/tokens.css?v=2">
     <!-- Carica il foglio di stile css/style.css. Il parametro di versione distingue l’asset nella cache. -->
-    <link rel="stylesheet" href="css/style.css?v=35">
+    <link rel="stylesheet" href="css/style.css?v=36">
     <!-- Carica il foglio di stile css/layout.css. Il parametro di versione distingue l’asset nella cache. -->
     <link rel="stylesheet" href="css/layout.css?v=7">
     <!-- Carica il foglio di stile css/coach.css. Il parametro di versione distingue l’asset nella cache. -->
     <link rel="stylesheet" href="css/coach.css?v=2">
     <!-- Carica il foglio di stile css/admin.css. Il parametro di versione distingue l’asset nella cache. -->
-    <link rel="stylesheet" href="css/admin.css?v=3">
+    <link rel="stylesheet" href="css/admin.css?v=4">
     <!-- Carica il foglio di stile css/call.css. Il parametro di versione distingue l’asset nella cache. -->
     <link rel="stylesheet" href="css/call.css?v=8">
     <!-- Carica il foglio di stile css/chat.css. Il parametro di versione distingue l’asset nella cache. -->
     <link rel="stylesheet" href="css/chat.css?v=6">
     <!-- Script incorporato: prepara la configurazione o l’avvio richiesti dalla pagina. -->
     <script>
-        window.RECAPTCHA_SITE_KEY = '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI';
+        window.RECAPTCHA_SITE_KEY = null;
         // Esegue la callback passata all’operazione, utilizzando i parametri forniti dal chiamante.
         window.onRecaptchaReady = function () {
             window.app?.gestisciRecaptchaPronto?.();
         };
     </script>
     <!-- Carica https://www.google.com/recaptcha/api.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="https://www.google.com/recaptcha/api.js?onload=onRecaptchaReady&render=explicit" async defer></script>
     <!-- Collega il manifest con le informazioni per l’installazione della PWA. -->
     <link rel="manifest" href="/manifest.json">
     <!-- Metadato del documento utilizzato dal browser. -->
@@ -210,7 +209,7 @@
                 
                 <div class="recaptcha-container">
                     <!-- Elemento recaptcha-login identificabile da CSS e JavaScript per aggiornare questa parte dell’interfaccia. -->
-                    <div id="recaptcha-login" class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"></div>
+                    <div id="recaptcha-login" class="g-recaptcha"></div>
                 </div>
                 <!-- Pulsante; il gestore JavaScript esegue l’azione collegata. -->
                 <button type="submit" class="btn btn-primary btn-block">Entra</button>
@@ -252,7 +251,7 @@
                 <div class="recaptcha-container">
                     <!-- Elemento recaptcha-registrazione identificabile da CSS e JavaScript per aggiornare questa parte -->
                     <!-- dell’interfaccia. -->
-                    <div id="recaptcha-registrazione" class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"></div>
+                    <div id="recaptcha-registrazione" class="g-recaptcha"></div>
                 </div>
                 <!-- Pulsante; il gestore JavaScript esegue l’azione collegata. -->
                 <button type="submit" class="btn btn-success btn-block">Registrati</button>
@@ -429,6 +428,19 @@
             </div>
         </section>
 
+        <section id="account-deletion-section" class="profile-list-panel account-danger" hidden aria-labelledby="account-deletion-title">
+            <h2 id="account-deletion-title">Elimina account</h2>
+            <p>Eliminazione definitiva di profilo, iscrizioni, messaggi e conversazioni private, inclusi i messaggi ricevuti. I corsi restano disponibili e vengono scollegati dal coach.</p>
+            <p>I file vengono rimossi dallo storage; in caso di problemi la cancellazione prosegue automaticamente. Le copie di backup esterne seguono i tempi del gestore.</p>
+            <form id="account-deletion-form">
+                <label for="delete-password">Password attuale</label>
+                <input id="delete-password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+                <label for="delete-confirmation">Scrivi ELIMINA per confermare</label>
+                <input id="delete-confirmation" name="confirmation" type="text" autocomplete="off" pattern="ELIMINA" required>
+                <button type="submit" class="btn account-delete-button">Elimina definitivamente il mio account</button>
+            </form>
+        </section>
+
         <div class="section-heading profile-section-heading">
             <h2>I tuoi corsi</h2>
             <!-- Pulsante; il gestore JavaScript esegue l’azione collegata. -->
@@ -498,7 +510,7 @@
     <span id="chat-connection-status" class="chat-connection-status is-offline">Offline</span>
 
     <!-- Pulsante btn-avvia-chiamata: Avvia chiamata. -->
-    <button id="btn-avvia-chiamata" class="chat-action-btn" data-mobile-icon="☎" type="button" title="Avvia chiamata">
+    <button id="btn-avvia-chiamata" class="chat-action-btn" hidden data-mobile-icon="☎" type="button" title="Avvia chiamata">
         <!-- Immagine; alt ne fornisce la descrizione alternativa quando prevista. -->
         <img src="uploads/buttons/tasto_call.svg" alt="">
     </button>
@@ -629,6 +641,20 @@
         </section>
 
         <!-- Raggruppa semanticamente questa sezione. -->
+        <section id="admin-call-traffic" class="admin-traffic-panel" role="status" aria-live="polite" data-state="unavailable">
+            <div class="admin-traffic-copy">
+                <p class="eyebrow">Traffico chiamate</p>
+                <h2 id="admin-traffic-title">Verifica dei consumi in corso</h2>
+                <p id="admin-traffic-detail">Il budget comprende il traffico relay delle chiavi configurate per staging e produzione.</p>
+                <small id="admin-traffic-checked">In attesa di un controllo valido</small>
+                <small id="admin-traffic-reset"></small>
+            </div>
+            <div class="admin-traffic-meter">
+                <strong id="admin-traffic-usage">Consumo non verificato</strong>
+                <progress id="admin-traffic-progress" max="100" value="0" aria-label="Percentuale della quota mensile TURN"></progress>
+            </div>
+        </section>
+
         <section class="admin-mobile-actions admin-quick-actions" aria-label="Azioni rapide admin">
             <!-- Pulsante; il gestore JavaScript esegue l’azione collegata. -->
             <button class="admin-mobile-card" type="button" data-scroll-target="admin-sezione-utenti">
@@ -1131,23 +1157,24 @@
     <!-- Carica /socket.io/socket.io.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
     <script src="/socket.io/socket.io.js"></script> 
     <!-- Carica js/api.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/api.js?v=3"></script>
+    <script src="js/api.js?v=4"></script>
     <!-- Carica js/main.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/main.js?v=18"></script>
+    <script src="js/main.js?v=19"></script>
     <!-- Carica js/ui.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/ui.js?v=16"></script>
+    <script src="js/ui.js?v=17"></script>
     <!-- Carica js/auth.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/auth.js?v=7"></script>
+    <script src="js/auth.js?v=8"></script>
     <!-- Carica js/profilo.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/profilo.js?v=8"></script>
+    <script src="js/profilo.js?v=9"></script>
+    <script src="js/privacy.js?v=1"></script>
     <!-- Carica js/admin-api.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/admin-api.js?v=1"></script>
+    <script src="js/admin-api.js?v=2"></script>
     <!-- Carica js/admin-ui.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
     <script src="js/admin-ui.js?v=7"></script>
     <!-- Carica js/admin.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/admin.js?v=8"></script>
+    <script src="js/admin.js?v=9"></script>
     <!-- Carica js/chat-socket.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/chat-socket.js?v=16"></script>
+    <script src="js/chat-socket.js?v=17"></script>
     <!-- Carica js/chat-messaggi.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
     <script src="js/chat-messaggi.js?v=11"></script>
     <!-- Carica js/chat-audio.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
@@ -1155,7 +1182,7 @@
     <!-- Carica js/call-interface.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
     <script src="js/call-interface.js?v=2"></script>
     <!-- Carica js/call.js: il modulo viene eseguito nell’ordine previsto dalla pagina. -->
-    <script src="js/call.js?v=18"></script>
+    <script src="js/call.js?v=20"></script>
 
     <!-- Script incorporato: prepara la configurazione o l’avvio richiesti dalla pagina. -->
     <script>
@@ -1173,5 +1200,19 @@
     });
   }
 </script>
+<footer class="privacy-footer">
+    <button id="cookie-settings" type="button">Preferenze cookie</button>
+    <a href="/privacy.html">Cookie e dati personali</a>
+</footer>
+<section id="cookie-notice" class="cookie-notice" hidden aria-labelledby="cookie-title" role="region">
+    <h2 id="cookie-title">Cookie e privacy</h2>
+    <p>Usiamo un cookie tecnico per la sessione e memoria locale per preferenze e chat. Nessuna pubblicità o statistica di profilazione è integrata nell’app.</p>
+    <p>Google reCAPTCHA resta disattivato fino alla tua scelta. Serve per login e registrazione: quando attivato Google riceve dati di rete e del browser e può usare cookie propri. Puoi continuare a visitare le pagine pubbliche senza attivarlo.</p>
+    <a href="/privacy.html">Leggi i dettagli</a>
+    <div class="cookie-actions">
+        <button id="cookie-essential" type="button" class="btn">Continua senza Google</button>
+        <button id="cookie-google" type="button" class="btn">Consenti verifica Google</button>
+    </div>
+</section>
 </body>
 </html>

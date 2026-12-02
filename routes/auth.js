@@ -13,6 +13,8 @@ const express = require('express');
 // db: Importa il modulo locale. Configura il pool MySQL/TiDB condiviso: le connessioni vengono riutilizzate invece
 // di aprirne una per richiesta.
 const db = require('../config/db');
+const { createKeyLimiter } = require('../utils/security');
+const allowAccountLogin = createKeyLimiter(30, 15 * 60 * 1000);
 // validateLogin: Valida email, password e token del form di accesso prima di interrogare il database.
 // validateRegistration: Valida i dati di registrazione prima della verifica esterna e dell’hash della password.
 const {
@@ -128,7 +130,7 @@ function isLocalDevelopmentRequest(req) {
     const ip = String(req.ip || req.socket?.remoteAddress || '');
 
     return (
-        ['localhost', '127.0.0.1', '::1'].includes(host) ||
+        ['localhost', '127.0.0.1', '::1'].includes(host) &&
         ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip)
     );
 }
@@ -160,7 +162,8 @@ async function verifyRecaptcha(token, req) {
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
         }
     );
-    return response.data?.success === true;
+    const expectedHost = process.env.PUBLIC_ORIGIN ? new URL(process.env.PUBLIC_ORIGIN).hostname : req.hostname;
+    return response.data?.success === true && response.data.hostname === expectedHost;
 }
 
 // Gestisce la rotta POST /registrati e invia la risposta HTTP prevista.
@@ -200,7 +203,7 @@ router.post('/registrati', limitAuthAttempts(20), async (req, res) => {
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(400).json({ errore: 'Questa email è già registrata.' });
         }
-        console.error('Registrazione fallita:', error.code || error.message);
+        console.error('Registrazione fallita:', error.code || error.name);
         res.status(500).json({ errore: 'Errore durante la registrazione.' });
     }
 });
@@ -209,6 +212,10 @@ router.post('/registrati', limitAuthAttempts(20), async (req, res) => {
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
 // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
 router.post('/login', limitAuthAttempts(60), async (req, res) => {
+    if (!allowAccountLogin(String(req.body?.email || '').trim().toLowerCase())) {
+        res.set('Retry-After', '900');
+        return res.status(429).json({ errore: 'Troppi tentativi. Riprova più tardi.' });
+    }
     // validation: Esito della validazione: contiene i dati normalizzati oppure un errore.
     const validation = validateLogin(req.body);
     // Gestisce questo caso di ingresso o di stato con l’esito anticipato indicato nel ramo.
@@ -267,7 +274,7 @@ router.post('/login', limitAuthAttempts(60), async (req, res) => {
         });
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Login fallito:', error.code || error.message);
+        console.error('Login fallito:', error.code || error.name);
         res.status(500).json({ errore: 'Errore durante il login.' });
     }
 });
@@ -275,15 +282,17 @@ router.post('/login', limitAuthAttempts(60), async (req, res) => {
 // Gestisce la rotta POST /logout e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
 router.post('/logout', (req, res) => {
+    const sessionId = req.sessionID;
     // Elimina la sessione, impedendo di riutilizzarla per le richieste successive.
     // Esegue la callback passata all’operazione, utilizzando i parametri forniti dal chiamante.
     // Riceve: error (errore intercettato).
     req.session.destroy((error) => {
         if (error) {
-            console.error('Logout fallito:', error.code || error.message);
+            console.error('Logout fallito:', error.code || error.name);
             return res.status(500).json({ errore: 'Impossibile terminare la sessione.' });
         }
 
+        req.app.locals.revokeSessionSockets?.(sessionId);
         res.clearCookie('connect.sid', {
             // httpOnly: Impedisce al JavaScript della pagina di leggere il cookie di sessione.
             httpOnly: true,

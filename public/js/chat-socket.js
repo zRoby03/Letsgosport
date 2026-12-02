@@ -107,6 +107,7 @@ socket.on('connect_error', (err) => {
 // Gestisce la disconnessione e aggiorna o libera lo stato collegato.
 // Riceve: reason (motivo della disconnessione).
 socket.on('disconnect', (reason) => {
+    window.app.chiudiChiamata?.();
     console.warn("Socket disconnesso:", reason);
     app.aggiornaStatoConnessioneChat?.('offline', 'Offline');
     if (reason === 'io server disconnect' && typeof app.mostraNotifica === 'function') {
@@ -886,7 +887,11 @@ Object.assign(window.app, {
 
         // btnChiama: Elemento DOM btn-avvia-chiamata: Avvia chiamata.
         const btnChiama = document.getElementById('btn-avvia-chiamata');
-        if (btnChiama) btnChiama.style.display = idStanza.startsWith('private_') ? 'flex' : 'none';
+        if (btnChiama) {
+            const allowed = window.app.mioRuolo === 'ADMIN' && idStanza.startsWith('private_');
+            btnChiama.hidden = !allowed;
+            btnChiama.style.display = allowed ? 'flex' : 'none';
+        }
 
         if (window.app.isMobileLayout?.()) {
             this.aggiornaModoChatMobile('conversation');

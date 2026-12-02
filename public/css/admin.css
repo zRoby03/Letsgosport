@@ -1,4 +1,16 @@
 /* Aspetto di pannelli, form, liste e riepiloghi dell’area amministrativa. */
+/* Riepilogo del budget relay con stati leggibili anche su telefono. */
+#pagina-admin .admin-traffic-panel { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin: 20px 0; padding: 22px; border: 1px solid #cbd5e1; border-radius: 18px; background: rgba(255,255,255,.92); color: #17243b; }
+.admin-traffic-copy { min-width: 0; }
+.admin-traffic-copy h2 { margin: 8px 0; font-size: 19px; line-height: 1.35; }
+.admin-traffic-copy p { margin: 0 0 8px; line-height: 1.5; }
+.admin-traffic-copy small { display: block; margin-top: 5px; color: #53637b; line-height: 1.4; }
+.admin-traffic-meter { display: grid; flex: 0 0 220px; gap: 12px; font-variant-numeric: tabular-nums; }
+.admin-traffic-meter strong { overflow-wrap: anywhere; }
+.admin-traffic-meter progress { width: 100%; height: 10px; accent-color: #087e72; }
+#pagina-admin .admin-traffic-panel[data-state="warning"], #pagina-admin .admin-traffic-panel[data-state="new_calls_blocked"] { border-color: #c99b42; background: #fffaf0; }
+#pagina-admin .admin-traffic-panel[data-state="exhausted"], #pagina-admin .admin-traffic-panel[data-state="unavailable"] { border-color: #d8a8af; background: #fff5f6; }
+@media (max-width: 767px) { #pagina-admin .admin-traffic-panel { flex-direction: column; align-items: stretch; gap: 18px; padding: 16px; } .admin-traffic-meter { flex-basis: auto; } }
 /* Un selettore .nome cerca una classe, #nome un id; spazi e > descrivono le relazioni fra gli elementi HTML. */
 /* Le proprietà --nome sono variabili CSS; var(--nome) ne legge il valore secondo la cascata e l’eredità. */
 /* !important dà priorità alla dichiarazione rispetto a quelle normali; fra regole equivalenti contano specificità */

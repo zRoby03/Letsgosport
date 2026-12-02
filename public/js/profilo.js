@@ -17,6 +17,8 @@ Object.assign(window.app, {
 
             document.getElementById('testo-email').innerText = dati.utente.email;
             document.getElementById('testo-ruolo').textContent = this.roleLabel?.(dati.utente.ruolo) || dati.utente.ruolo;
+            const deletion = document.getElementById('account-deletion-section');
+            if (deletion) deletion.hidden = !['COACH', 'PARTNER'].includes(dati.utente.ruolo);
             document.getElementById('btn-admin-profilo')?.classList.toggle('hidden', dati.utente.ruolo !== 'ADMIN');
             document.getElementById('input-nome').value = dati.utente.nome || '';
             document.getElementById('input-cognome').value = dati.utente.cognome || '';
@@ -245,6 +247,47 @@ Object.assign(window.app, {
 
 // Copia le proprietà degli oggetti successivi nel primo oggetto e restituisce l’oggetto aggiornato.
 Object.assign(window.app, {
+
+    async eliminaAccount(event) {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector('button[type="submit"]');
+        if (!form.reportValidity()) return;
+        const confirmed = await this.confermaAzione({
+            titolo: 'Eliminare definitivamente il tuo account?',
+            messaggio: 'Saranno rimossi profilo, iscrizioni, messaggi e conversazioni private, anche dall’area degli altri partecipanti. Non puoi annullare questa operazione.',
+            testoConferma: 'Elimina definitivamente'
+        });
+        if (!confirmed || button.disabled) return;
+        button.disabled = true;
+        let result;
+        try {
+            result = await this.apiRequest('/api/profilo', { method: 'DELETE', body: {
+                password: form.elements.password.value, confirmation: form.elements.confirmation.value
+            } });
+        } catch (error) {
+            form.elements.password.value = '';
+            this.mostraNotifica?.(this.apiErrorMessage(error), 'error');
+            button.disabled = false;
+            return;
+        }
+        form.reset();
+        try {
+            window.socket?.disconnect?.();
+            this.chiudiChiamata?.();
+        } catch { /* Account is already deleted; browser cleanup must not prevent navigation. */ }
+        try {
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const key = localStorage.key(i);
+                if (key?.startsWith('chat_read_') || ['mioStatoDND', 'notifiche_desktop_attive'].includes(key)) localStorage.removeItem(key);
+            }
+            sessionStorage.clear();
+        } catch { /* Storage can be disabled by browser privacy settings. */ }
+        window.alert(result.file_cleanup_pending
+            ? 'Account eliminato. La rimozione dei file è in corso e verrà ritentata automaticamente.'
+            : 'Account e file associati eliminati.');
+        window.location.assign('/');
+    },
     // createProfileCourseCard: Costruisce la scheda di un corso a cui l’utente è iscritto.
     // Riceve: corso (dati del corso).
     createProfileCourseCard(corso) {

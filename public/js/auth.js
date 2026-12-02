@@ -115,6 +115,19 @@ Object.assign(window.app, {
         }
 
         if (typeof grecaptcha === 'undefined' || typeof grecaptcha.render !== 'function') {
+            if (!this.googleVerificationAllowed?.()) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn';
+                button.textContent = 'Gestisci la verifica Google';
+                button.addEventListener('click', () => this.openCookieSettings?.());
+                elemento.replaceChildren(button);
+                return;
+            }
+            if (!this.recaptchaLoading) {
+                this.recaptchaLoading = this.loadGoogleVerification?.()
+                    .catch(error => this.mostraNotifica?.(error.message, 'warning'));
+            }
             if (tentativo < 30) {
                 // Esegue l’azione alla scadenza del temporizzatore previsto.
                 window.setTimeout(() => this.renderizzaRecaptcha(idModale, tentativo + 1), 150);
@@ -129,7 +142,7 @@ Object.assign(window.app, {
 
         try {
             this.recaptchaWidgets[idModale] = grecaptcha.render(elemento, {
-                sitekey: elemento.dataset.sitekey || window.RECAPTCHA_SITE_KEY
+                sitekey: window.RECAPTCHA_SITE_KEY
             });
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.

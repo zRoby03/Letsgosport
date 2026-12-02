@@ -14,10 +14,11 @@ const axios = require('axios');
 // getIceServers: Restituisce server ICE con credenziali temporanee dopo i controlli su configurazione ed email
 // autorizzate.
 const { getIceServers } = require('../config/turn');
+const { turnTrafficBudget } = require('../config/turn-traffic');
 
 // names: Elenco dei valori che questo blocco deve confrontare, mostrare o elaborare.
 const names = ['TURN_ENABLED', 'TURN_KEY_ID', 'TURN_KEY_API_TOKEN', 'TURN_URLS',
-    'TURN_SHARED_SECRET', 'TURN_ALLOWED_EMAILS', 'TURN_TTL_SECONDS'];
+    'TURN_SHARED_SECRET', 'TURN_ALLOWED_EMAILS', 'TURN_TTL_SECONDS', 'TURN_TRAFFIC_BUDGET_ENABLED'];
 // user: Dati dell’utente coinvolto in questo blocco.
 const user = { id: 12, email: 'tester@example.test' };
 // keyId: Identificativo della chiave TURN configurata sul provider.
@@ -36,6 +37,8 @@ function configure(t, values = {}) {
     // Scorre uno alla volta i valori della raccolta; le variabili del ciclo rappresentano l’elemento corrente.
     // name: Riferimento o risultato da valorizzare durante l’operazione.
     for (const name of names) delete process.env[name];
+    // I casi preesistenti verificano il provider; la quota ha prove dedicate con archivio persistente.
+    process.env.TURN_TRAFFIC_BUDGET_ENABLED = 'false';
     // Copia le proprietà degli oggetti successivi nel primo oggetto e restituisce l’oggetto aggiornato.
     Object.assign(process.env, values);
     // Ripristina ambiente e risorse al termine del test, anche in caso di fallimento.
@@ -55,6 +58,29 @@ function configure(t, values = {}) {
 test('senza TURN configurato rimane disponibile la connessione diretta', async t => {
     configure(t);
     assert.deepEqual(await getIceServers(user), []);
+});
+
+test('la quota viene verificata prima di chiedere credenziali al provider', async t => {
+    configure(t, { TURN_KEY_ID: keyId, TURN_KEY_API_TOKEN: 'private-api-token', TURN_TRAFFIC_BUDGET_ENABLED: 'true' });
+    const post = t.mock.method(axios, 'post', async () => { throw new Error('Non deve essere chiamato'); });
+    t.mock.method(turnTrafficBudget, 'authorize', async () => {
+        throw Object.assign(new Error('Quota'), { code: 'TURN_TRAFFIC_NEW_CALLS_BLOCKED', status: 503 });
+    });
+    await assert.rejects(getIceServers(user), { code: 'TURN_TRAFFIC_NEW_CALLS_BLOCKED' });
+    assert.equal(post.mock.callCount(), 0);
+});
+
+test('il browser riceve le credenziali soltanto dopo la registrazione persistente', async t => {
+    configure(t, { TURN_KEY_ID: keyId, TURN_KEY_API_TOKEN: 'private-api-token', TURN_TRAFFIC_BUDGET_ENABLED: 'true' });
+    const ticket = { config: {} };
+    t.mock.method(turnTrafficBudget, 'authorize', async () => ticket);
+    t.mock.method(axios, 'post', async () => ({ data: { iceServers: temporary } }));
+    const register = t.mock.method(turnTrafficBudget, 'register', async () => {});
+    assert.deepEqual(await getIceServers(user), temporary);
+    assert.equal(register.mock.calls[0].arguments[1], user.id);
+    assert.equal(register.mock.calls[0].arguments[2], ticket);
+    register.mock.mockImplementation(async () => { throw new Error('database unavailable'); });
+    await assert.rejects(getIceServers(user));
 });
 
 // Esegue il caso di prova dichiarato; le asserzioni confrontano il risultato con quello atteso.

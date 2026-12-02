@@ -7,6 +7,57 @@ window.app = window.app || {};
 
 // Copia le proprietà degli oggetti successivi nel primo oggetto e restituisce l’oggetto aggiornato.
 Object.assign(window.app, {
+    // La pagina legge un riepilogo; il controllo e il blocco sono sempre eseguiti dal backend.
+    avviaMonitoraggioTrafficoChiamate() {
+        this.fermaMonitoraggioTrafficoChiamate();
+        const monitor = {};
+        this._monitorTrafficoChiamate = monitor;
+        const aggiorna = async () => {
+            if (monitor.pending || document.hidden) return;
+            monitor.pending = true;
+            try {
+                const status = await this.adminApi.callTraffic();
+                if (this._monitorTrafficoChiamate === monitor) this.mostraTrafficoChiamate(status);
+            } catch {
+                if (this._monitorTrafficoChiamate === monitor) this.mostraTrafficoChiamate({ status: 'unavailable' });
+            } finally { monitor.pending = false; }
+        };
+        aggiorna();
+        monitor.timer = window.setInterval(aggiorna, 60000);
+    },
+
+    fermaMonitoraggioTrafficoChiamate() {
+        window.clearInterval(this._monitorTrafficoChiamate?.timer);
+        this._monitorTrafficoChiamate = null;
+    },
+
+    mostraTrafficoChiamate(status) {
+        const panel = document.getElementById('admin-call-traffic');
+        if (!panel) return;
+        const messages = {
+            ok: ['Consumi sotto controllo', 'Avviso all’80%, sospensione delle nuove autorizzazioni al 90% e revoca al 100%.'],
+            warning: ['Raggiunta la soglia di avviso', 'Le chiamate relay continuano. Controlla i consumi prima della soglia del 90%.'],
+            new_calls_blocked: ['Nuove connessioni relay sospese', 'Le connessioni dirette e i relay già autorizzati possono continuare.'],
+            exhausted: ['Quota mensile relay esaurita', 'Le credenziali relay vengono revocate. Rimangono disponibili i collegamenti diretti.'],
+            unavailable: ['Verifica consumi non disponibile', 'Le nuove autorizzazioni relay restano sospese finché il controllo non torna disponibile.'],
+            disabled: ['Controllo consumi disattivato', 'La quota mensile non viene applicata.']
+        };
+        const message = messages[status.status] || messages.unavailable;
+        panel.dataset.state = status.status || 'unavailable';
+        document.getElementById('admin-traffic-title').textContent = message[0];
+        document.getElementById('admin-traffic-detail').textContent = message[1] +
+            (status.pendingRevocations ? ` Revoche da completare: ${status.pendingRevocations}.` : '');
+        const format = value => new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2 }).format(value / 1000000000);
+        document.getElementById('admin-traffic-usage').textContent = Number.isFinite(status.usedBytes)
+            ? `${format(status.usedBytes)} / ${format(status.limitBytes)} GB` : 'Consumo non verificato';
+        document.getElementById('admin-traffic-checked').textContent = status.checkedAt
+            ? 'Ultimo controllo: ' + new Date(status.checkedAt).toLocaleString('it-IT') : 'In attesa di un controllo valido';
+        document.getElementById('admin-traffic-reset').textContent = status.resetsAt
+            ? 'Nuovo periodo: ' + new Date(status.resetsAt).toLocaleString('it-IT') : '';
+        const progress = document.getElementById('admin-traffic-progress');
+        progress.value = Number.isFinite(status.usedBytes) && status.limitBytes > 0
+            ? Math.min(100, status.usedBytes / status.limitBytes * 100) : 0;
+    },
     // _setAdminBusy: Aggiorna lo stato occupato del pulsante per evitare invii ripetuti durante una richiesta.
     // Riceve: buttonId (id del pulsante); busy (se l’operazione è in corso).
     _setAdminBusy(buttonId, busy) {

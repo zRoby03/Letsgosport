@@ -4550,3 +4550,17 @@ input[type=range].audio-slider::-webkit-slider-thumb {
         display: none !important;
     }
 }
+/* Account deletion and privacy controls share the existing form typography. */
+[hidden] { display: none !important; }
+.account-danger { border: 2px solid #a61b29; padding: 24px; margin-block: 24px; }
+.account-danger form { display: grid; gap: 12px; max-width: 520px; }
+.account-danger input { min-height: 44px; padding: 10px; border: 1px solid currentColor; border-radius: 4px; }
+.account-delete-button { background: #a61b29; color: #fff; }
+.privacy-footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; padding: 24px; }
+.privacy-footer button { background: none; border: 0; text-decoration: underline; font: inherit; cursor: pointer; }
+.cookie-notice { position: fixed; bottom: 16px; left: 16px; right: 16px; margin-inline: auto; max-width: 720px; z-index: 30000; background: #fff; color: #171717; border: 2px solid #171717; border-radius: 8px; padding: 20px; box-shadow: 4px 4px 0 #171717; max-height: 65dvh; overflow: auto; }
+.cookie-notice p { margin-block: 12px; }
+.cookie-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.cookie-actions button { flex: 1; min-height: 44px; border: 2px solid #171717; background: #fff; color: #171717; }
+.privacy-details { max-width: 800px; margin: 40px auto; padding: 24px; line-height: 1.65; }
+.privacy-details h2 { margin-top: 28px; }

@@ -10,6 +10,7 @@ const { legacyDir, removeMedia, safeMediaPath } = require('../config/media-stora
 
 // usedUploadTokens: Mappa in memoria dei token di upload già consumati e delle loro scadenze.
 const usedUploadTokens = new Map();
+const developmentSigningSecret = crypto.randomBytes(32).toString('hex');
 // TOKEN_TTL_MS: Durata dei token di upload espressa in millisecondi.
 const TOKEN_TTL_MS = 10 * 60 * 1000;
 // GENERATED_UPLOAD_NAME: Espressione regolare che riconosce i nomi generati dal sistema di upload.
@@ -17,7 +18,9 @@ const GENERATED_UPLOAD_NAME = /^\d{12,}_[a-f0-9]{16}_[\w.-]+\.[a-z0-9]+$/i;
 
 // getSigningSecret: Recupera il segreto con cui firmare i token di upload, usando il ripiego locale previsto.
 function getSigningSecret() {
-    return process.env.SESSION_SECRET || 'local-development-upload-secret';
+    if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+    if (process.env.NODE_ENV === 'production') throw new Error('SESSION_SECRET non configurata.');
+    return developmentSigningSecret;
 }
 
 // safeUploadPath: Ricava il percorso autorizzato del vecchio upload oppure null per un nome non sicuro.
@@ -107,7 +110,7 @@ async function removeUploadedFileIfUnused(fileOrName, db) {
         return await removeUploadedFile(filename);
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error('Errore controllo riferimenti upload:', error.code || error.message);
+        console.error('Errore controllo riferimenti upload:', error.code || error.name);
         return false;
     }
 }

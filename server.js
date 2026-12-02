@@ -3,6 +3,9 @@
 // la gestione.
 // Carica le variabili di ambiente locali usate dalla configurazione del backend.
 require('dotenv').config();
+if (process.env.NODE_ENV !== 'production' && !process.env.SESSION_SECRET) {
+    process.env.SESSION_SECRET = require('node:crypto').randomBytes(32).toString('hex');
+}
 // express: Express definisce router, middleware e risposte HTTP.
 const express = require('express');
 // session: express-session collega il cookie del browser ai dati della sessione sul server.
@@ -21,6 +24,7 @@ const db = require('./config/db');
 // getStorageLimitBytes: Restituisce il limite di spazio in byte e rifiuta configurazioni che non sono interi
 // positivi sicuri.
 const { getStorageLimitBytes } = require('./config/media-quota');
+const { turnTrafficBudget } = require('./config/turn-traffic');
 // consumeChatUploadToken: Verifica firma, scadenza, utente, stanza e file e impedisce il riuso del token nel
 // processo corrente.
 // isGeneratedUploadName: Controlla che il nome rispetti il formato degli upload generati e il percorso consentito.
@@ -37,7 +41,9 @@ const {
 const { salvaChatPrivata, utentePuoAccedereAStanza } = require('./utils/chat-access');
 // hasCurrentRole: Confronta il ruolo nella sessione con quello attuale nel database; restituisce true solo se
 // coincidono.
-const { hasCurrentRole } = require('./utils/session-access');
+const { hasCurrentRole, guardSessionWrites, isSocketSessionCurrent } = require('./utils/session-access');
+const { allowedOrigin, canOfferCall, createKeyLimiter, protectRequests } = require('./utils/security');
+const { privacySchema, drainMediaDeletionQueue } = require('./utils/account-deletion');
 // cleanText: Converte e rifinisce il testo, controllando obbligatorietà e lunghezze; distingue assenza valida e
 // input non valido.
 const {
@@ -72,6 +78,10 @@ const server = http.createServer(app);
 const isProduction = process.env.NODE_ENV === 'production';
 // socketOptions: Opzioni passate a Socket.IO, incluse le origini autorizzate.
 const socketOptions = {};
+socketOptions.allowRequest = (req, callback) => {
+    const expected = process.env.PUBLIC_ORIGIN || `${isProduction ? 'https' : 'http'}://${req.headers.host}`;
+    callback(null, !req.headers.origin || allowedOrigin(req.headers.origin, expected));
+};
 if (!isProduction) {
     socketOptions.cors = {
         origin: true,
@@ -98,10 +108,21 @@ if (isProduction && !process.env.SESSION_SECRET) {
 // Render termina TLS sul proxy e inoltra la richiesta all'applicazione.
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+const inlineScriptHashes = [...require('node:fs').readFileSync(path.join(__dirname, 'public/index.html'), 'utf8')
+    .matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map(match => "'sha256-" + require('node:crypto').createHash('sha256').update(match[1]).digest('base64') + "'");
 
 // Middleware Express: controlla o prepara la richiesta prima dei gestori successivi.
 // Riceve: req (richiesta HTTP); res (risposta HTTP); next (passaggio al middleware successivo).
 app.use((req, res, next) => {
+    res.setHeader('Content-Security-Policy', [
+        "default-src 'self'", "base-uri 'self'", "object-src 'none'", "frame-ancestors 'self'", "form-action 'self'",
+        `script-src 'self' ${inlineScriptHashes.join(' ')} https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/`,
+        "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https://www.gstatic.com https://www.google.com",
+        "media-src 'self' blob:", "connect-src 'self' https://www.google.com https://www.gstatic.com",
+        "frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"
+    ].join('; '));
+    if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -124,32 +145,13 @@ for (const folder of ['css', 'js', 'sounds', 'uploads/buttons', 'uploads/catalog
 app.get(['/', '/index.html'], (req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 // Scorre uno alla volta i valori della raccolta; le variabili del ciclo rappresentano l’elemento corrente.
 // asset: Riferimento o risultato da valorizzare durante l’operazione.
-for (const asset of ['manifest.json', 'icon.svg', 'sw.js']) {
+for (const asset of ['manifest.json', 'icon.svg', 'sw.js', 'privacy.html']) {
     // Gestisce la rotta GET e invia la risposta HTTP prevista.
     // Riceve: req (richiesta HTTP); res (risposta HTTP).
     app.get('/' + asset, (req, res) => res.sendFile(path.join(publicDir, asset)));
 }
 app.use(express.json({ limit: '100kb' }));
-
-// Le API che modificano dati accettano richieste browser solo dalla stessa origine.
-// I client non-browser senza header Origin restano compatibili (script locali, health check).
-// Middleware Express: controlla o prepara la richiesta prima dei gestori successivi.
-// Riceve: req (richiesta HTTP); res (risposta HTTP); next (passaggio al middleware successivo).
-app.use('/api', (req, res, next) => {
-    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-
-    // origin: Origine dichiarata dalla richiesta del browser per il controllo di provenienza.
-    const origin = req.get('origin');
-    // In questo caso delega subito al middleware successivo.
-    if (!origin) return next();
-
-    // requestOrigin: Origine costruita da protocollo e host della richiesta ricevuta.
-    const requestOrigin = `${req.protocol}://${req.get('host')}`;
-    // In questo caso delega subito al middleware successivo.
-    if (origin === requestOrigin) return next();
-
-    return res.status(403).json({ errore: 'Origine della richiesta non consentita.' });
-});
+app.use('/api', protectRequests);
 
 // Le sessioni persistono nel database per supportare riavvii e più istanze.
 // sessionStore: Archivio MySQL delle sessioni HTTP, separato dal cookie identificativo del browser.
@@ -163,10 +165,11 @@ const sessionStore = new MySQLStore({
     // createDatabaseTable: Permette all’archivio delle sessioni di creare la propria tabella se manca.
     createDatabaseTable: true
 }, db);
+guardSessionWrites(sessionStore);
 
 // sessionMiddleware: Middleware che legge il cookie e collega la sessione alla richiesta HTTP.
 const sessionMiddleware = session({
-    secret: process.env.SESSION_SECRET || 'chiave_segreta_super_sicura_fallback', 
+    secret: process.env.SESSION_SECRET,
     store: sessionStore,
     // resave: Decide se riscrivere la sessione anche quando non è stata modificata.
     resave: false,
@@ -188,11 +191,31 @@ const sessionMiddleware = session({
 });
 
 app.use(sessionMiddleware);
+app.get('/api/configurazione-pubblica', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const siteKey = process.env.RECAPTCHA_SITE_KEY;
+    if (!siteKey || (isProduction && siteKey === '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI')) {
+        return res.status(503).json({ errore: 'Verifica anti-robot non configurata dal gestore.' });
+    }
+    res.json({ recaptchaSiteKey: siteKey });
+});
 // Condivide il middleware delle sessioni con il trasporto Socket.IO.
 io.engine.use(sessionMiddleware);
 // Esegue la callback passata all’operazione, utilizzando i parametri forniti dal chiamante.
 // Riceve: userId (id dell’utente).
 app.locals.revokeUserSockets = userId => io.in('user_' + userId).disconnectSockets(true);
+app.locals.revokeSessionSockets = sessionId => io.in('session_' + sessionId).disconnectSockets(true);
+app.locals.canUseCallRelay = user => user.ruolo === 'ADMIN' || chiamateAttive.hasOtherCall(user.id, null);
+app.use('/api', async (req, res, next) => {
+    if (!req.session.utenteLoggato) return next();
+    try {
+        if (await hasCurrentRole(req.session.utenteLoggato)) return next();
+        const sessionId = req.sessionID;
+        req.session.destroy(() => {});
+        app.locals.revokeSessionSockets(sessionId);
+        return res.status(401).json({ errore: 'Sessione scaduta. Accedi di nuovo.' });
+    } catch { return res.status(503).json({ errore: 'Verifica della sessione non disponibile.' }); }
+});
 
 app.use(require('./routes/media'));
 app.use('/api', require('./routes/auth'));       
@@ -226,6 +249,7 @@ const utentiOnline = {};
 const statiPersonali = {};
 // chiamateAttive: Registro in memoria delle coppie di utenti coinvolte nelle chiamate.
 const chiamateAttive = new CallRegistry();
+const allowUserEvent = createKeyLimiter(400, 10000);
 
 // queryAsync: Converte la query a callback in una Promise: resolve consegna le righe e reject propaga l’errore.
 // Riceve: sql (istruzione SQL); params (valori separati della query).
@@ -356,7 +380,7 @@ async function rimuoviStanzeNonAutorizzate(socket, utente) {
             }
         } catch (err) {
             // err: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-            console.error('Errore verifica stanza Socket:', err);
+            console.error('Errore verifica stanza Socket:', err.code || err.name);
             lasciaStanzaChat(socket, room);
         }
     }
@@ -394,7 +418,7 @@ async function richiediStanzaAutorizzata(socket, utente, room, opzioni = {}) {
         return stanza;
     } catch (err) {
         // err: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-        console.error(`Errore autorizzazione ${contesto}:`, err);
+        console.error(`Errore autorizzazione ${contesto}:`, err.code || err.name);
         if (messaggioErrore) emettiErroreChat(socket, messaggioErrore);
         return null;
     }
@@ -409,6 +433,8 @@ async function utentePuoChiamare(utente, targetId) {
     // destinatarioId: Identificativo validato del destinatario della chiamata.
     const destinatarioId = parsePositiveSafeId(targetId);
     if (!callerId || !destinatarioId || callerId === destinatarioId) return false;
+    if (!canOfferCall(utente, destinatarioId, chiamateAttive.get(callerId, destinatarioId))) return false;
+    if (!await hasCurrentRole(utente)) return false;
 
     // results: Risultati consegnati dall’operazione asincrona.
     // Legge i dati necessari dal database; i segnaposto ? ricevono i valori separati dai parametri.
@@ -422,8 +448,7 @@ async function utentePuoChiamare(utente, targetId) {
     // ruoloDestinatario: Ruolo attuale del destinatario letto dal database.
     const ruoloDestinatario = String(results[0].ruolo || '').toUpperCase();
     // Il caso indicato soddisfa già il controllo: restituisce subito true.
-    if (ruolo === 'ADMIN' || ruolo === 'COACH') return true;
-    return ruoloDestinatario === 'ADMIN' || ruoloDestinatario === 'COACH';
+    return ['ADMIN', 'COACH', 'PARTNER'].includes(ruoloDestinatario);
 }
 
 // normalizzaUtenteSocket: Ricava l’identità e il ruolo validi dalla sessione prima di accettare il socket.
@@ -473,6 +498,21 @@ io.on('connection', (socket) => {
 
     // userId: Identificativo dell’utente interessato dall’operazione.
     const userId = utente.id;
+    socket.join('session_' + socket.request.sessionID);
+    const validateSession = () => isSocketSessionCurrent(sessionStore, socket.request.sessionID, utente);
+    socket.use(async (packet, next) => {
+        try {
+            if (await validateSession() && allowUserEvent(userId)) return next();
+        } catch { /* Fail closed without logging request contents. */ }
+        socket.disconnect(true);
+        next(new Error('Sessione o limite eventi non valido'));
+    });
+    const sessionTimer = setInterval(async () => {
+        try { if (await validateSession()) return; } catch { /* fail closed */ }
+        socket.disconnect(true);
+    }, 30000);
+    sessionTimer.unref();
+    socket.once('disconnect', () => clearInterval(sessionTimer));
     // allowChatEvent: Risultato di createRateLimiter. Restituisce una funzione che conta gli eventi nella finestra
     // temporale e indica se il limite è rispettato.
     const allowChatEvent = createRateLimiter(90, 10 * 1000);
@@ -530,7 +570,7 @@ io.on('connection', (socket) => {
                 else lasciaStanzaChat(socket, room);
             } catch (err) {
                 // err: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-                console.error("Errore autorizzazione listen_all_rooms:", err);
+                console.error("Errore autorizzazione listen_all_rooms:", err.code || err.name);
                 lasciaStanzaChat(socket, room);
             }
         }
@@ -794,7 +834,7 @@ io.on('connection', (socket) => {
         // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
         db.query(queryTrovaFile, [idMessaggio], async (err, results) => {
             if (err) {
-                console.error("Errore ricerca file da eliminare:", err);
+                console.error("Errore ricerca file da eliminare:", err.code || err.name);
                 return;
             }
 
@@ -870,6 +910,9 @@ io.on('connection', (socket) => {
             }
 
             // call: Risultato di start. Registra una chiamata tra due utenti liberi; restituisce la registrazione oppure null.
+            if (!canOfferCall(utente, targetId, chiamateAttive.get(userId, targetId))) {
+                return reply({ errore: 'Solo un amministratore può avviare una chiamata.' });
+            }
             const call = chiamateAttive.start(userId, targetId);
             if (!call) {
                 return reply({ errore: 'Utente già impegnato in un’altra chiamata.' });
@@ -884,7 +927,7 @@ io.on('connection', (socket) => {
             reply({ ok: true });
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-            console.error('Errore autorizzazione offerta WebRTC:', error);
+            console.error('Errore autorizzazione offerta WebRTC:', error.code || error.name);
             reply({ errore: 'Impossibile avviare la chiamata.' });
         } finally {
             if (pendingCallOffers.get(targetId) === offer) pendingCallOffers.delete(targetId);
@@ -1044,15 +1087,36 @@ if (process.env.NODE_ENV !== 'test') {
 // successivo).
 app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
+    if (error.type === 'entity.too.large') return res.status(413).json({ errore: 'Richiesta troppo grande.' });
     if (error instanceof SyntaxError && error.status === 400 && 'body' in error) {
         return res.status(400).json({ errore: 'Corpo JSON non valido.' });
     }
-    console.error('Errore HTTP non gestito:', error.code || error.message);
+    console.error('Errore HTTP non gestito:', error.code || error.name);
     res.status(500).json({ errore: 'Errore interno del server.' });
 });
 
 // startListening: Avvia l’ascolto HTTP sulla porta configurata dopo i controlli iniziali.
 function startListening() {
+    drainMediaDeletionQueue(db).catch(() => console.error('Pulizia file in attesa.'));
+    const privacyTimer = setInterval(() => {
+        drainMediaDeletionQueue(db).catch(() => console.error('Pulizia file in attesa.'));
+    }, 60000);
+    privacyTimer.unref();
+    if (process.env.TURN_KEY_ID && process.env.NODE_ENV !== 'test') {
+        let lastBudgetState;
+        turnTrafficBudget.start({
+            onStatus(status) {
+                if (status.status !== lastBudgetState) {
+                    lastBudgetState = status.status;
+                    if (!['ok', 'disabled'].includes(status.status)) {
+                        console.warn('Quota traffico TURN:', status.status, status.errorCode || '');
+                    }
+                }
+            },
+            // La revoca del provider resta il blocco effettivo, anche se il client ignora l’evento.
+            onStopRelay(userId) { io.to('user_' + userId).emit('turn_budget_exhausted'); }
+        });
+    }
     // Esegue la callback passata all’operazione, utilizzando i parametri forniti dal chiamante.
     server.listen(PORT, () => {
         console.info(`Server attivo sulla porta ${server.address().port}`);
@@ -1060,6 +1124,7 @@ function startListening() {
 }
 
 db.checkConnection()
+    .then(() => privacySchema(db))
     // Elabora il risultato quando la Promise precedente si completa con successo.
     .then(() => {
         console.info('Connessione al database verificata.');
@@ -1069,6 +1134,6 @@ db.checkConnection()
     // Riceve: error (errore intercettato).
     .catch((error) => {
         console.error('Impossibile avviare il server: verifica connessione e migrazioni MySQL.');
-        console.error(error.code || 'DB_ERROR', error.message);
+        console.error(error.code || 'DB_ERROR', error.name);
         process.exit(1);
     });

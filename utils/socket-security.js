@@ -39,6 +39,7 @@ class CallRegistry {
     // get: Restituisce la chiamata registrata per la coppia oppure un valore di assenza.
     // Riceve: userId (id dell’utente); targetId (id del destinatario).
     get(userId, targetId) {
+        this.prune();
         // key: Risultato di key. Costruisce una chiave ordinata per la coppia di utenti oppure restituisce null per
         // identificativi non validi.
         const key = this.key(userId, targetId);
@@ -69,6 +70,11 @@ class CallRegistry {
         // identificativi non validi.
         const key = this.key(userId, targetId);
         if (!key) return null;
+        const existing = this.calls.get(key);
+        if (existing) {
+            existing.updatedAt = Date.now();
+            return existing;
+        }
         // firstId: Primo identificativo validato della coppia.
         const firstId = parsePositiveSafeId(userId);
         // secondId: Secondo identificativo validato della coppia.
@@ -78,6 +84,7 @@ class CallRegistry {
 
         // call: Oggetto che raccoglie i dati e le opzioni utilizzati nel blocco.
         const call = {
+            initiatorId: firstId,
             participants: new Set([firstId, secondId]),
             updatedAt: Date.now()
         };

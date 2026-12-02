@@ -310,6 +310,7 @@ Object.assign(window.app, {
 // inizializzaApp: Collega i controlli del DOM alle funzioni dei moduli e avvia i caricamenti iniziali.
 // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
 async function inizializzaApp() {
+    document.getElementById('account-deletion-form')?.addEventListener('submit', event => window.app.eliminaAccount(event));
     aggiornaAltezzaViewport();
     inizializzaSliderImmagini();
     document.body.classList.add('mobile-nav-ready');

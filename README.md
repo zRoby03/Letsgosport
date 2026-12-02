@@ -206,7 +206,26 @@ Per usare Cloudflare Realtime TURN, crea una chiave TURN nella sezione Realtime 
 
 Il browser mantiene `iceTransportPolicy: all`, consentendo ICE di preferire un percorso diretto quando disponibile. Il profilo di risparmio limita la webcam a 640×480 e 15 fps, richiede audio mono e prova a limitare l'invio a 500 kbit/s per il video e 32 kbit/s per l'audio. La condivisione schermo usa al massimo 1280×720 e 15 fps con lo stesso limite di bitrate. I limiti RTP dipendono dal supporto del browser e non comprendono tutto l'overhead di rete.
 
-Queste impostazioni riducono i consumi ma non costituiscono un tetto di fatturazione: non è ancora implementata una quota globale di traffico TURN. Gli avvisi di budget Cloudflare non bloccano i consumi.
+Il relay Cloudflare ha una quota operativa predefinita di **100 GB decimali per mese solare UTC**. A 80 GB compare un avviso amministrativo; a 90 GB il server smette di emettere nuove credenziali; a 100 GB revoca quelle ancora valide registrate dall’applicazione e avvisa i client interessati. Un client chiude la chiamata solo se la coppia ICE selezionata sta usando TURN; i collegamenti diretti rimangono disponibili.
+
+Il controllo legge `egressBytes` dalle statistiche Cloudflare, senza sommare l’ingresso né fidarsi dei contatori del browser. Dati e credenziali revocabili vengono conservati su TiDB/MySQL; non vengono salvati password TURN o token del provider. Una riduzione successiva delle statistiche non abbassa il contatore nello stesso mese. Al nuovo mese serve un controllo riuscito prima di riabilitare il relay. Statistiche, configurazione o database non verificabili bloccano le nuove autorizzazioni, lasciando possibile il collegamento diretto. Le revoche fallite restano da ritentare e sono visibili nell’area Admin.
+
+Configurazione della quota:
+
+- `TURN_TRAFFIC_BUDGET_ENABLED=true`: predefinito. Il valore esplicito `false` disabilita il controllo, segnalato nell’area Admin; non è un’impostazione consigliata per la produzione.
+- `TURN_TRAFFIC_LIMIT_BYTES=100000000000`: limite mensile; le soglie di avviso e blocco sono l’80% e il 90%.
+- `TURN_TRAFFIC_POLL_SECONDS=60`: intervallo dei controlli in background, configurabile tra 15 e 60 secondi.
+- `CLOUDFLARE_ACCOUNT_ID`: ID dell’account che contiene le chiavi TURN.
+- `CLOUDFLARE_ANALYTICS_API_TOKEN`: token separato con permesso **Account Analytics Read** per quell’account; inserirlo direttamente nelle variabili riservate di Render.
+- `TURN_TRAFFIC_KEY_IDS`: elenco delle chiavi TURN di LetsGoSport, separate da virgole. **Staging e produzione devono avere lo stesso elenco e lo stesso limite.** Ogni servizio mantiene il proprio `TURN_KEY_ID` e il proprio `TURN_KEY_API_TOKEN` per emettere e revocare le credenziali locali. Se l’elenco manca, viene monitorata solo la chiave del servizio: questo non somma automaticamente due ambienti con chiavi distinte.
+
+Non è necessario un altro database: ogni ambiente conserva il registro nel proprio DB esistente e legge il totale combinato delle chiavi da Cloudflare. Applicare `database/migrations/005_turn_traffic_budget.sql` ai database interessati; in alternativa il codice crea le tabelle mancanti se l’utente dispone di CREATE. L’endpoint `GET /api/admin/chiamate/traffico` è riservato agli amministratori ancora autorizzati nel database. Il pannello si aggiorna quando è aperta l’area Admin; il monitor del server funziona anche senza amministratori collegati.
+
+**Prima attivazione:** completare le variabili prima di distribuire questa versione. Senza configurazione valida, le nuove credenziali Cloudflare vengono negate per impostazione predefinita. Le credenziali emesse dalle versioni precedenti non sono nel nuovo registro: revocare la vecchia chiave Cloudflare e usare una chiave nuova all’attivazione, aggiornando l’elenco condiviso e le variabili su entrambi gli ambienti. Una chiave precedente ancora attiva non è coperta dalle revoche per utente di questo registro. Questo controllo riguarda Cloudflare TURN; il percorso coturn richiede un controllo dedicato nel suo provider.
+
+La quota **non è un tetto di fatturazione istantaneo**: statistiche campionate e ritardate, chiamate già autorizzate, indisponibilità del monitor e propagazione delle revoche possono causare superamenti. Il processo del server deve restare attivo: durante una sospensione o un arresto non può eseguire controlli o revoche; per un utilizzo continuativo va previsto un monitor sempre in esecuzione. Le chiamate già autorizzate a 90 GB possono continuare fino a revoca o scadenza: bloccare nuove emissioni non revoca da solo quelle credenziali. Le statistiche devono coprire tutte le chiavi interessate; altri progetti e SFU nell’account possono consumare parte della franchigia Cloudflare. Gli avvisi di budget del provider non bloccano i consumi.
+
+Per il collaudo non caricare dati reali fino a 100 GB e non usare una soglia minuscola su una chiave di produzione: i test simulano valori di 80/90/100 byte e verificano il registro su un MySQL temporaneo quando `LGS_TEST_MYSQL_PORT` è configurata. Un eventuale test reale di revoca va eseguito con chiave e database di staging dedicati.
 
 In alternativa, per un relay coturn configura:
 
@@ -249,3 +268,12 @@ Prima di esporre lo staging, sostituisci l'account amministratore dimostrativo d
 Su un database già esistente, applica `002_message_delivery.sql` e `003_private_conversations.sql` in quest'ordine prima del deploy, dopo aver provato la migrazione e il ripristino su una copia. La prima migrazione si applica una volta. La seconda ricostruisce le conversazioni dai messaggi già salvati. Per i database nuovi, lo schema completo include già entrambe le strutture.
 
 La versione locale e quella online sono due esecuzioni separate: usano indirizzi e database differenti. Un account creato in locale non compare automaticamente online e viceversa. Di conseguenza, l'account `adminlocale@test.it` è garantito soltanto dopo l'importazione locale di `database/consegna_universitaria.sql` e non deve essere considerato disponibile sul sito Render.
+
+
+## Sicurezza, chiamate e cancellazione account
+
+Solo gli admin avviano chiamate; coach e partner possono riceverle. Il controllo è applicato anche dal server. Coach e partner trovano **Elimina account** nella propria area: password e conferma ELIMINA sono obbligatorie. La cancellazione rimuove i dati applicativi e mette in coda la rimozione fisica dei file, ritentata in caso di guasto dello storage.
+
+Prima di distribuire applicare `database/migrations/006_account_privacy.sql` e configurare la chiave pubblica `RECAPTCHA_SITE_KEY` insieme alla segreta già prevista. Il sito non carica più Google alla visita: l’utente decide nel pannello cookie e il caricamento avviene solo nei moduli di autenticazione. Completare l’informativa del titolare prima dell’uso con dati reali.
+
+Dettagli e limiti in [SECURITY.md](SECURITY.md); risultati e prove riproducibili in [SECURITY_TESTS.md](SECURITY_TESTS.md). Nessun controllo locale equivale a una verifica del deploy di produzione.
