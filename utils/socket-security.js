@@ -180,7 +180,7 @@ function normalizeChatRoom(value) {
     if (courseMatch) {
         // id: Valore convertito o normalizzato prima del suo utilizzo.
         const id = parsePositiveSafeId(courseMatch[1]);
-        return id ? { room, type: 'corso', id } : null;
+        return id ? { room: 'corso_' + id, type: 'corso', id } : null;
     }
 
     // raceMatch: Risultato della chiamata .exec, riutilizzato nelle istruzioni successive.
@@ -188,7 +188,7 @@ function normalizeChatRoom(value) {
     if (raceMatch) {
         // id: Valore convertito o normalizzato prima del suo utilizzo.
         const id = parsePositiveSafeId(raceMatch[1]);
-        return id ? { room, type: 'gara', id } : null;
+        return id ? { room: 'gara_' + id, type: 'gara', id } : null;
     }
 
     return null;

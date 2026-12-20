@@ -101,6 +101,7 @@ function segnaStanzaLetta(roomId, timestamp = Date.now()) {
 // Gestisce il fallimento del collegamento Socket.IO.
 // Riceve: err (errore intercettato).
 socket.on('connect_error', (err) => {
+    if (!socket.active && app.mioId) app.verificaAccesso?.();
     console.error("Errore di connessione Socket:", err.message);
     app.aggiornaStatoConnessioneChat?.('error', 'Errore connessione');
 });
@@ -111,6 +112,7 @@ socket.on('disconnect', (reason) => {
     console.warn("Socket disconnesso:", reason);
     app.aggiornaStatoConnessioneChat?.('offline', 'Offline');
     if (reason === 'io server disconnect' && typeof app.mostraNotifica === 'function') {
+        if (app.mioId) app.verificaAccesso?.();
         app.mostraNotifica("Sessione chat scaduta. Ricarica la pagina o accedi di nuovo.", "error");
     }
 });
@@ -121,7 +123,18 @@ socket.on('connect', () => {
     socket.emit('cambia_stato', mioStatoAttuale); 
 });
 // Reagisce all’evento chat_error aggiornando i dati o i controlli previsti.
-// Riceve: dati (dati dell’evento).
+// Non conservare bozze della chat revocata nella nuova conversazione.
+socket.on('room_revoked', room => {
+    app.inviiDaConfermare?.delete(room);
+    if (window.stanzaAttuale === room) {
+        const input = document.getElementById('input-messaggio');
+        if (input) input.value = '';
+        app.mostraNotifica?.('Accesso alla chat terminato. Sei tornato nella Piazza principale.', 'warning');
+        app.cambiaStanzaChat('general');
+    }
+    app.caricaStanzeChat();
+});
+
 socket.on('chat_error', (dati) => {
     if(typeof app.mostraNotifica === 'function') app.mostraNotifica(dati.errore, "error");
 });
@@ -758,13 +771,7 @@ Object.assign(window.app, {
     // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
     async caricaStanzeChat() {
         this.aggiornaComposerChat?.();
-        // btnAdmin: Elemento DOM btn-admin: Pulsante del controllo.
-        const btnAdmin = document.getElementById('btn-admin');
-        // btnCoach: Elemento DOM btn-coach: Pulsante del controllo.
-        const btnCoach = document.getElementById('btn-coach');
-        if (btnAdmin && !btnAdmin.classList.contains('hidden')) mioRuoloChat = 'ADMIN';
-        else if (btnCoach && !btnCoach.classList.contains('hidden')) mioRuoloChat = 'COACH';
-        else mioRuoloChat = 'PARTNER';
+        mioRuoloChat = this.mioRuolo || 'PARTNER';
 
         // btnStato: Elemento DOM btn-stato-dnd: Pulsante del controllo.
         const btnStato = document.getElementById('btn-stato-dnd');

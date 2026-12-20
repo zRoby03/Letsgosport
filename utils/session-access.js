@@ -89,4 +89,19 @@ async function isSocketSessionCurrent(store, sessionId, user, checkRole = hasCur
         && stored.utenteLoggato.ruolo === user.ruolo && await checkRole(user));
 }
 
-module.exports = { deleteUserSessions, hasCurrentRole, guardSessionWrites, isSocketSessionCurrent };
+// verifiedUser esiste soltanto dopo il controllo sul DB per la richiesta corrente.
+function requireAuth(req, res, next) {
+    if (!req.verifiedUser) return res.status(401).json({ errore: 'Devi accedere.' });
+    next();
+}
+
+function requireRole(role) {
+    return (req, res, next) => requireAuth(req, res, () => {
+        if (req.verifiedUser.ruolo !== role) {
+            return res.status(403).json({ errore: 'Accesso negato. Area riservata.', code: 'ROLE_REQUIRED' });
+        }
+        next();
+    });
+}
+
+module.exports = { requireAuth, requireRole, deleteUserSessions, hasCurrentRole, guardSessionWrites, isSocketSessionCurrent };

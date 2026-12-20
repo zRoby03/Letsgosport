@@ -104,7 +104,11 @@ async function login(base, email, password) {
         body: JSON.stringify({ email, password, recaptchaToken: 'local-dev-recaptcha-ok' })
     });
     assert.equal(response.status, 200, await response.clone().text());
-    return response.headers.get('set-cookie').split(';', 1)[0];
+    const cookie = response.headers.get('set-cookie');
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /SameSite=Lax/i);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    return cookie.split(';', 1)[0];
 }
 
 // timeout: Tempo massimo dell’operazione espresso in millisecondi.
@@ -184,11 +188,33 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     // member: Risultato dell’operazione asincrona, disponibile dopo il completamento della Promise.
     // outsider: Risultato dell’operazione asincrona, disponibile dopo il completamento della Promise.
     // admin: Risultato dell’operazione asincrona, disponibile dopo il completamento della Promise.
-    const [coach, member, outsider, admin] = await Promise.all(['coach', 'member', 'outsider', 'admin']
+    const [coach, member, firstOutsider, admin] = await Promise.all(['coach', 'member', 'outsider', 'admin']
         // Trasforma l’elemento corrente nel valore da inserire nella nuova raccolta.
         // Riceve: name (nome da utilizzare).
         .map(name => login(base, name + '@example.test', password)));
-    assert.equal((await fetch(base + '/api/chiamate/ice')).status, 401);
+    await t.test('sessione minima, ruolo verificato, origine e proprietà del profilo', async () => {
+        for (const path of ['/session', '/profilo', '/admin/utenti', '/coach/corsi', '/chat/stanze', '/chiamate/ice']) {
+            const response = await fetch(base + '/api' + path);
+            assert.equal(response.status, 401, path);
+            assert.match(response.headers.get('cache-control'), /no-store/);
+        }
+        const headers = { Cookie: member, 'Content-Type': 'application/json' };
+        const who = await fetch(base + '/api/session', { headers });
+        assert.deepEqual(await who.json(), { id: users[1].id, ruolo: 'PARTNER' });
+        assert.match(who.headers.get('cache-control'), /no-store/);
+        assert.equal((await fetch(base + '/api/admin/utenti', { headers: { Cookie: coach } })).status, 403);
+        assert.equal((await fetch(base + '/api/coach/corsi', { headers })).status, 403);
+        assert.equal((await fetch(base + '/api/admin/utenti', { headers: { Cookie: admin } })).status, 200);
+        const body = JSON.stringify({ id: users[0].id, nome: 'Socio', cognome: 'Test', eta: 30, bio: '' });
+        const update = base + '/api/profilo/dati';
+        assert.equal((await fetch(update, { method: 'PUT', headers: { ...headers, Origin: 'https://other.invalid' }, body })).status, 403);
+        assert.equal((await fetch(update, { method: 'PUT', headers, body })).status, 200);
+        const [[coachRow, memberRow]] = await sql.query('SELECT nome FROM users WHERE id IN (?,?) ORDER BY id', users.map(u => u.id));
+        assert.deepEqual([coachRow.nome, memberRow.nome], ['Coach', 'Socio']);
+        const profile = await fetch(base + '/api/profilo', { headers });
+        assert.equal(profile.status, 200);
+        assert.match(profile.headers.get('cache-control'), /no-store/);
+    });
     // ice: Risultato della richiesta HTTP attesa prima di proseguire.
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.
     assert.equal((await fetch(base + '/api/chiamate/ice', { headers: { Cookie: member } })).status, 403);
@@ -198,6 +224,31 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     // iceServers: Server STUN/TURN usati dal browser per trovare i percorsi di rete della chiamata.
     assert.deepEqual(await ice.json(), { iceServers: [] });
     // courseName: Testo o valore iniziale utilizzato da questo blocco.
+    await t.test('indisponibilità DB: blocco temporaneo e recupero della sessione', async () => {
+        const headers = { Cookie: member };
+        await sql.query('RENAME TABLE users TO users_unavailable');
+        try {
+            const response = await fetch(base + '/api/session', { headers });
+            assert.equal(response.status, 503);
+            assert.equal((await response.json()).code, 'SESSION_UNAVAILABLE');
+        } finally {
+            await sql.query('RENAME TABLE users_unavailable TO users');
+        }
+        assert.equal((await fetch(base + '/api/session', { headers })).status, 200);
+    });
+    let outsider = firstOutsider;
+    await t.test('nuovo login rigenera il cookie e invalida la sessione precedente', async () => {
+        const response = await fetch(base + '/api/login', {
+            method: 'POST', headers: { Cookie: outsider, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'outsider@example.test', password, recaptchaToken: 'local-dev-recaptcha-ok' })
+        });
+        assert.equal(response.status, 200);
+        const newCookie = response.headers.get('set-cookie').split(';', 1)[0];
+        assert.notEqual(newCookie, outsider);
+        assert.equal((await fetch(base + '/api/session', { headers: { Cookie: outsider } })).status, 401);
+        assert.equal((await fetch(base + '/api/session', { headers: { Cookie: newCookie } })).status, 200);
+        outsider = newCookie;
+    });
     const courseName = 'Mobilit\u00e0 e benessere \ud83c\udfc3';
     // raceName: Testo o valore iniziale utilizzato da questo blocco.
     const raceName = 'Gara citt\u00e0 \ud83c\udfc5';
@@ -288,6 +339,68 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     socket = io(base, { transports: ['websocket'], extraHeaders: { Cookie: coach }, reconnection: false });
     await once(socket, 'connect');
     // received: Risultato della chiamata once, riutilizzato nelle istruzioni successive.
+    await t.test('disiscrizione revoca entrambe le schede, lo storico e i file', async t => {
+        const tabs = [1, 2].map(() => io(base, { transports: ['websocket'], extraHeaders: { Cookie: member }, reconnection: false }));
+        t.after(() => tabs.forEach(tab => tab.close()));
+        await Promise.all(tabs.map(tab => once(tab, 'connect')));
+        for (const [type, id, suffix] of [['corso', course.insertId, ''], ['gara', race.insertId, '-gara']]) {
+            const group = type + '_' + id;
+            const events = [];
+            const joined = tabs.map(tab => {
+                tab.on('receive_message', msg => events.push(msg.room));
+                const ready = once(tab, 'room_history');
+                tab.emit('join_room', group);
+                return ready;
+            });
+            await Promise.all(joined);
+            const [file] = await sql.execute('INSERT INTO messages (user_id,room,contenuto,file_url,file_type) VALUES (?,?,?,?,?)',
+                [users[0].id, group, '', propic, 'image/png']);
+            const media = base + '/api/chat/allegati/' + file.insertId;
+            const headers = { Cookie: member, 'Content-Type': 'application/json' };
+            assert.equal((await fetch(media, { headers })).status, 200);
+            const revoked = tabs.map(tab => once(tab, 'room_revoked'));
+            const response = await fetch(base + '/api/disiscriviti' + suffix, {
+                method: 'POST', headers, body: JSON.stringify({ [type + '_id']: id })
+            });
+            assert.equal(response.status, 200);
+            assert.deepEqual(await Promise.all(revoked), [[group], [group]]);
+            assert.equal((await fetch(media, { headers })).status, 404);
+            const ack = await socket.timeout(3000).emitWithAck('send_message', { room: group, contenuto: 'Solo iscritti' });
+            assert.equal(ack.ok, true);
+            for (const tab of tabs) {
+                const history = await tab.timeout(3000).emitWithAck('load_room_history', { room: group, beforeId: file.insertId });
+                assert.ok(history.errore);
+            }
+            assert.deepEqual(events, []);
+            await sql.execute('DELETE FROM messages WHERE room = ?', [group]);
+        }
+    });
+    await t.test('il coach mantiene il corso assegnato fino alla riassegnazione', async () => {
+        const group = 'corso_' + course.insertId;
+        await sql.execute('INSERT INTO enrollments_corsi (user_id,corso_id) VALUES (?,?)', [users[0].id, course.insertId]);
+        const joined = once(socket, 'room_history');
+        socket.emit('join_room', group);
+        await joined;
+        const revoked = once(socket, 'room_revoked');
+        const notifications = [];
+        socket.on('room_revoked', room => notifications.push(room));
+        const result = await fetch(base + '/api/disiscriviti', {
+            method: 'POST', headers: { Cookie: coach, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ corso_id: course.insertId })
+        });
+        assert.equal(result.status, 200);
+        const history = await socket.timeout(3000).emitWithAck('load_room_history', { room: group, beforeId: 1 });
+        assert.ok(!history.errore);
+        assert.deepEqual(notifications, []);
+        const reassigned = await fetch(base + '/api/admin/corsi/' + course.insertId, {
+            method: 'PUT', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nome: courseName, giorno: 'Lunedi', orario_inizio: '10:00', durata: 60, costo: 0, bio: '', coach_id: '' })
+        });
+        assert.equal(reassigned.status, 200, await reassigned.clone().text());
+        assert.deepEqual(await revoked, [group]);
+        const denied = await socket.timeout(3000).emitWithAck('load_room_history', { room: group, beforeId: 1 });
+        assert.ok(denied.errore);
+    });
     const received = once(socket, 'receive_message');
     socket.emit('send_message', { room, ...attachment });
     // message: Messaggio di stato o contenuto da rappresentare.
@@ -388,7 +501,7 @@ test('upload privati, migrazione, invio idempotente e revoca dopo riavvio', { sk
     assert.equal(demoted.status, 200, await demoted.clone().text());
     await disconnected;
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.
-    assert.equal((await fetch(base + '/api/coach/corsi', { headers: { Cookie: coach } })).status, 403);
+    assert.equal((await fetch(base + '/api/coach/corsi', { headers: { Cookie: coach } })).status, 401);
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.
     assert.equal((await fetch(base + '/api/profilo', { headers: { Cookie: coach } })).status, 401);
     // headers: Intestazioni HTTP aggiuntive associate alla richiesta.

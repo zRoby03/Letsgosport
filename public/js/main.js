@@ -630,9 +630,11 @@ async function inizializzaApp() {
     // collegaBackend: Collega disponibilità del backend, sessione e caricamenti iniziali della pagina.
     // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
     const collegaBackend = async () => {
+        if (window.app.ripristinoInCorso) return window.location.reload();
         if (await window.app.verificaBackend()) {
             await Promise.all([window.app.controllaSeLoggato?.(), window.app.caricaAnteprimaHome?.()]);
         } else {
+            window.app.azzeraSessione('unavailable');
             // homeCorsi: Riferimento al nodo individuato dal selettore, da aggiornare o collegare agli eventi.
             const homeCorsi = document.querySelector('#home-corsi > p');
             // homeGare: Riferimento al nodo individuato dal selettore, da aggiornare o collegare agli eventi.
@@ -644,15 +646,31 @@ async function inizializzaApp() {
             window.app.nascondiSplash?.();
         }
     };
-    document.getElementById('stato-backend-riprova')?.addEventListener('click', collegaBackend);
-    // Riprende i controlli di disponibilità dopo il ritorno della rete.
+    const riprova = async () => {
+        await collegaBackend();
+        if (window.location.hash && window.app.backendDisponibile) await window.app.navigaDaIndirizzo();
+    };
+    document.getElementById('stato-backend-riprova')?.addEventListener('click', riprova);
     window.addEventListener('online', () => {
-        if (window.app.backendDisponibile === false) collegaBackend();
+        if (window.app.backendDisponibile === false) riprova();
+        else if (window.app.mioId) window.app.verificaAccesso();
     });
-    await collegaBackend();
-    // Reagisce all’evento popstate aggiornando i dati o i controlli previsti.
-    window.addEventListener('popstate', () => window.app.navigaDaIndirizzo?.());
-    if (window.location.hash) window.app.navigaDaIndirizzo?.();
+    window.addEventListener('storage', event => {
+        if (event.key !== 'lgs-session-change') return;
+        if (window.app.mioId) window.app.azzeraSessione('anonymous');
+        else window.location.reload();
+    });
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) window.location.reload();
+    });
+    window.addEventListener('pagehide', () => {
+        if (window.app.mioId) document.body.hidden = true;
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && window.app.mioId) window.app.verificaAccesso();
+    });
+    await riprova();
+    window.addEventListener('popstate', () => window.app.navigaDaIndirizzo());
 
     nascondiSchermataCaricamento();
 }

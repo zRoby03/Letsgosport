@@ -8,21 +8,12 @@ const router = express.Router();
 // db: Importa il modulo locale. Configura il pool MySQL/TiDB condiviso: le connessioni vengono riutilizzate invece
 // di aprirne una per richiesta.
 const db = require('../config/db');
-// hasCurrentRole: Confronta il ruolo nella sessione con quello attuale nel database; restituisce true solo se
-// coincidono.
-const { hasCurrentRole } = require('../utils/session-access');
+const { requireRole } = require('../utils/session-access');
 
-// Gestisce la rotta GET /corsi e invia la risposta HTTP prevista.
-// Riceve: req (richiesta HTTP); res (risposta HTTP).
-// È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
+router.use(requireRole('COACH'));
+
 router.get('/corsi', async (req, res) => {
-    // user: Dati dell’utente coinvolto in questo blocco.
-    const user = req.session.utenteLoggato;
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (user?.ruolo !== 'COACH' || !await hasCurrentRole(user)) {
-        return res.status(403).json({ errore: 'Accesso negato. Area riservata ai coach.' });
-    }
-
+    const user = req.verifiedUser;
     // coachId: Identificativo del coach assegnato o autenticato.
     const coachId = user.id;
 

@@ -151,7 +151,10 @@ for (const asset of ['manifest.json', 'icon.svg', 'sw.js', 'privacy.html']) {
     app.get('/' + asset, (req, res) => res.sendFile(path.join(publicDir, asset)));
 }
 app.use(express.json({ limit: '100kb' }));
-app.use('/api', protectRequests);
+app.use('/api', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    next();
+}, protectRequests);
 
 // Le sessioni persistono nel database per supportare riavvii e più istanze.
 // sessionStore: Archivio MySQL delle sessioni HTTP, separato dal cookie identificativo del browser.
@@ -190,7 +193,14 @@ const sessionMiddleware = session({
     }
 });
 
-app.use(sessionMiddleware);
+function sessionUnavailable(res) {
+    return res.status(503).json({ errore: 'Verifica della sessione non disponibile.', code: 'SESSION_UNAVAILABLE' });
+}
+
+app.use((req, res, next) => sessionMiddleware(req, res, error => {
+    if (error || !req.session) return sessionUnavailable(res);
+    next();
+}));
 app.get('/api/configurazione-pubblica', (req, res) => {
     res.set('Cache-Control', 'no-store');
     const siteKey = process.env.RECAPTCHA_SITE_KEY;
@@ -209,12 +219,17 @@ app.locals.canUseCallRelay = user => user.ruolo === 'ADMIN' || chiamateAttive.ha
 app.use('/api', async (req, res, next) => {
     if (!req.session.utenteLoggato) return next();
     try {
-        if (await hasCurrentRole(req.session.utenteLoggato)) return next();
+        const user = req.session.utenteLoggato;
+        const expires = req.session.cookie.expires;
+        if ((!expires || expires.getTime() > Date.now()) && await hasCurrentRole(user)) {
+            req.verifiedUser = { id: Number(user.id), ruolo: user.ruolo };
+            return next();
+        }
         const sessionId = req.sessionID;
         req.session.destroy(() => {});
         app.locals.revokeSessionSockets(sessionId);
         return res.status(401).json({ errore: 'Sessione scaduta. Accedi di nuovo.' });
-    } catch { return res.status(503).json({ errore: 'Verifica della sessione non disponibile.' }); }
+    } catch { return sessionUnavailable(res); }
 });
 
 app.use(require('./routes/media'));
@@ -339,6 +354,38 @@ async function autorizzaStanzaChat(utente, room) {
     return await utentePuoAccedereAStanza(utente, stanza.room) ? stanza : null;
 }
 
+// Interrompe subito la ricezione su tutte le schede. Una verifica iniziata
+// prima della revoca non deve poter riaprire la stanza o restituire lo storico.
+function roomRevision(socket, room) {
+    return socket.data.roomRevisions?.get(room) || 0;
+}
+
+app.locals.revokeRoom = async (userId, room) => {
+    const affected = [];
+    for (const id of io.sockets.adapter.rooms.get('user_' + userId) || []) {
+        const socket = io.sockets.sockets.get(id);
+        if (!socket || socket.data.utente.ruolo === 'ADMIN') continue;
+        const revision = roomRevision(socket, room) + 1;
+        socket.data.roomRevisions ??= new Map();
+        socket.data.roomRevisions.set(room, revision);
+        affected.push({ socket, revision, joined: stanzeChatSocket(socket).has(room) });
+        lasciaStanzaChat(socket, room);
+    }
+    if (!affected.length) return;
+    // Un coach può essere anche iscritto. La perdita di un solo titolo non basta.
+    let allowed = false;
+    try {
+        allowed = await utentePuoAccedereAStanza(affected[0].socket.data.utente, room);
+    } catch (error) {
+        console.error('Errore verifica accesso residuo:', error.code || error.name);
+    }
+    for (const { socket, revision, joined } of affected) {
+        if (!socket.connected || revision !== roomRevision(socket, room)) continue;
+        if (!allowed) socket.emit('room_revoked', room);
+        else if (joined) entraInStanzaChat(socket, normalizeChatRoom(room));
+    }
+};
+
 // stanzeChatSocket: Recupera o inizializza l’insieme delle stanze applicative autorizzate per questo socket.
 // Riceve: socket (connessione Socket.IO del client).
 function stanzeChatSocket(socket) {
@@ -409,7 +456,10 @@ async function richiediStanzaAutorizzata(socket, utente, room, opzioni = {}) {
 
     try {
         // stanza: Dati della stanza dopo il riconoscimento o il controllo degli accessi.
+        const key = normalizeChatRoom(room)?.room;
+        const revision = roomRevision(socket, key);
         const stanza = await autorizzaStanzaChat(utente, room);
+        if (revision !== roomRevision(socket, key) || !socket.connected) return null;
         if (!stanza) {
             lasciaStanzaChat(socket, room);
             if (messaggioPermessi) emettiErroreChat(socket, messaggioPermessi);
@@ -565,7 +615,7 @@ io.on('connection', (socket) => {
         for (const room of rooms) {
             try {
                 // stanza: Dati della stanza dopo il riconoscimento o il controllo degli accessi.
-                const stanza = await autorizzaStanzaChat(utente, room);
+                const stanza = await richiediStanzaAutorizzata(socket, utente, room);
                 if (stanza) entraInStanzaChat(socket, stanza);
                 else lasciaStanzaChat(socket, room);
             } catch (err) {
@@ -595,7 +645,9 @@ io.on('connection', (socket) => {
         entraInStanzaChat(socket, stanza);
         try {
             // page: Pagina corrente di risultati o riferimento alla pagina in elaborazione.
+            const revision = roomRevision(socket, stanza.room);
             const page = await caricaStoricoChat(stanza.room);
+            if (revision !== roomRevision(socket, stanza.room) || !socket.connected) return;
             socket.emit('room_history', page.messages, { room: stanza.room, hasMore: page.hasMore });
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
@@ -617,7 +669,10 @@ io.on('connection', (socket) => {
         const stanza = await richiediStanzaAutorizzata(socket, utente, data?.room, { contesto: 'load_room_history' });
         if (!stanza) return ack({ errore: 'Impossibile caricare lo storico.' });
         try {
-            return ack(await caricaStoricoChat(stanza.room, beforeId));
+            const revision = roomRevision(socket, stanza.room);
+            const page = await caricaStoricoChat(stanza.room, beforeId);
+            if (revision !== roomRevision(socket, stanza.room) || !socket.connected) return ack({ errore: 'Accesso revocato.' });
+            return ack(page);
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
             console.error('Errore caricamento messaggi precedenti:', error.code || error.name);

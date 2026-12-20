@@ -49,15 +49,7 @@ const {
     validateUserUpdate
 } = require('../utils/validation');
 
-// requireAuth: Blocca con HTTP 401 le richieste prive di utente autenticato nella sessione.
-// Riceve: req (richiesta HTTP); res (risposta HTTP); next (passaggio al middleware successivo).
-function requireAuth(req, res, next) {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) {
-        return res.status(401).json({ errore: 'Devi accedere.' });
-    }
-    next();
-}
+const { requireAuth } = require('../utils/session-access');
 
 // Gestisce la rotta GET /chiamate/ice e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
@@ -366,9 +358,7 @@ router.post('/profilo/propic', requireAuth, uploadProfilo, async (req, res) => {
 
 // Gestisce la rotta POST /iscriviti e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.post('/iscriviti', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Devi accedere.' });
+router.post('/iscriviti', requireAuth, (req, res) => {
     // corsoId: Identificativo del corso interessato.
     const corsoId = parsePositiveId(req.body.corso_id);
     if (!corsoId) return res.status(400).json({ errore: 'Corso non valido.' });
@@ -388,9 +378,7 @@ router.post('/iscriviti', (req, res) => {
 
 // Gestisce la rotta POST /disiscriviti e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.post('/disiscriviti', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Devi accedere.' });
+router.post('/disiscriviti', requireAuth, (req, res) => {
     // corsoId: Identificativo del corso interessato.
     const corsoId = parsePositiveId(req.body.corso_id);
     if (!corsoId) return res.status(400).json({ errore: 'Corso non valido.' });
@@ -399,18 +387,17 @@ router.post('/disiscriviti', (req, res) => {
     // parametri.
     // Riceve l’esito della query a callback e gestisce errore o righe restituite.
     // Riceve: err (errore intercettato); result (esito dell’operazione).
-    db.query('DELETE FROM enrollments_corsi WHERE user_id = ? AND corso_id = ?', [req.session.utenteLoggato.id, corsoId], (err, result) => {
+    db.query('DELETE FROM enrollments_corsi WHERE user_id = ? AND corso_id = ?', [req.session.utenteLoggato.id, corsoId], async (err, result) => {
         if (err) return res.status(500).json({ errore: 'Errore database.' });
         if (result.affectedRows === 0) return res.status(404).json({ errore: 'Iscrizione non trovata.' });
+        await req.app.locals.revokeRoom(req.verifiedUser.id, 'corso_' + corsoId);
         res.json({ messaggio: 'Disiscritto.' });
     });
 });
 
 // Gestisce la rotta POST /iscriviti-gara e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.post('/iscriviti-gara', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Devi accedere.' });
+router.post('/iscriviti-gara', requireAuth, (req, res) => {
     // garaId: Identificativo della gara interessata.
     const garaId = parsePositiveId(req.body.gara_id);
     if (!garaId) return res.status(400).json({ errore: 'Gara non valida.' });
@@ -430,9 +417,7 @@ router.post('/iscriviti-gara', (req, res) => {
 
 // Gestisce la rotta POST /disiscriviti-gara e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.post('/disiscriviti-gara', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Devi accedere.' });
+router.post('/disiscriviti-gara', requireAuth, (req, res) => {
     // garaId: Identificativo della gara interessata.
     const garaId = parsePositiveId(req.body.gara_id);
     if (!garaId) return res.status(400).json({ errore: 'Gara non valida.' });
@@ -441,9 +426,10 @@ router.post('/disiscriviti-gara', (req, res) => {
     // parametri.
     // Riceve l’esito della query a callback e gestisce errore o righe restituite.
     // Riceve: err (errore intercettato); result (esito dell’operazione).
-    db.query('DELETE FROM enrollments_gare WHERE user_id = ? AND gara_id = ?', [req.session.utenteLoggato.id, garaId], (err, result) => {
+    db.query('DELETE FROM enrollments_gare WHERE user_id = ? AND gara_id = ?', [req.session.utenteLoggato.id, garaId], async (err, result) => {
         if (err) return res.status(500).json({ errore: 'Errore database.' });
         if (result.affectedRows === 0) return res.status(404).json({ errore: 'Iscrizione non trovata.' });
+        await req.app.locals.revokeRoom(req.verifiedUser.id, 'gara_' + garaId);
         res.json({ messaggio: 'Ritirato.' });
     });
 });
@@ -472,9 +458,7 @@ router.post('/chat/upload', requireAuth, requireChatUploadAccess, uploadChat, (r
 
 // Gestisce la rotta GET /chat/contatti e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.get('/chat/contatti', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Non autorizzato.' });
+router.get('/chat/contatti', requireAuth, (req, res) => {
     // user: Dati dell’utente coinvolto in questo blocco.
     const user = req.session.utenteLoggato;
     // query: Istruzione SQL con cui leggere o modificare i record previsti.
@@ -508,9 +492,7 @@ router.post('/chat/private/:id', requireAuth, async (req, res) => {
 
 // Gestisce la rotta GET /chat/stanze e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
-router.get('/chat/stanze', (req, res) => {
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (!req.session.utenteLoggato) return res.status(401).json({ errore: 'Non autorizzato.' });
+router.get('/chat/stanze', requireAuth, (req, res) => {
     // user: Dati dell’utente coinvolto in questo blocco.
     const user = req.session.utenteLoggato;
 

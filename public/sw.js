@@ -4,7 +4,7 @@
 // Una Promise rappresenta un risultato futuro; le callback ricevono gli esiti e async/await ne rendono sequenziale
 // la gestione.
 // CACHE_NAME: Nome della versione di cache usata dal service worker.
-const CACHE_NAME = 'letsgosport-v65';
+const CACHE_NAME = 'letsgosport-v66';
 // ASSETS: Risorse statiche che il service worker prova a memorizzare durante l’installazione.
 const ASSETS = [
   '/',
@@ -20,15 +20,15 @@ const ASSETS = [
   '/css/admin.css?v=4',
   '/css/call.css?v=8',
   '/css/chat.css?v=6',
-  '/js/api.js?v=4',
-  '/js/main.js?v=19',
-  '/js/ui.js?v=17',
-  '/js/auth.js?v=8',
+  '/js/api.js?v=5',
+  '/js/main.js?v=20',
+  '/js/ui.js?v=18',
+  '/js/auth.js?v=9',
   '/js/profilo.js?v=9',
   '/js/admin-api.js?v=2',
   '/js/admin-ui.js?v=7',
   '/js/admin.js?v=9',
-  '/js/chat-socket.js?v=17',
+  '/js/chat-socket.js?v=18',
   '/js/chat-messaggi.js?v=11',
   '/js/chat-audio.js?v=8',
   '/js/call-interface.js?v=2',

@@ -51,6 +51,7 @@ Object.assign(window.app, {
             ...fetchOptions
         } = options;
         // controller: AbortController che consente di interrompere la richiesta HTTP.
+        const versione = this.versioneSessione;
         const controller = new AbortController();
         // timeoutId: Identificativo del timer che interrompe la richiesta oltre la durata prevista.
         // Esegue l’azione alla scadenza del temporizzatore previsto.
@@ -95,7 +96,21 @@ Object.assign(window.app, {
                     : await response.text();
             }
 
+            const sessionIndependent = [
+                '/api/corsi', '/api/gare', '/api/health', '/api/configurazione-pubblica',
+                '/api/logout', '/api/login', '/api/registrati'
+            ];
+            if (versione !== this.versioneSessione && !sessionIndependent.includes(url)) {
+                throw new Error('Sessione cambiata.');
+            }
             if (!response.ok) {
+                if (response.status === 401 && !['/api/login', '/api/registrati'].includes(url)) {
+                    this.azzeraSessione?.('anonymous');
+                } else if (response.status === 503 && data?.code === 'SESSION_UNAVAILABLE') {
+                    this.azzeraSessione?.('unavailable');
+                } else if (response.status === 403 && data?.code === 'ROLE_REQUIRED') {
+                    this.naviga?.('home');
+                }
                 // error: Istanza di Error usata dalle operazioni di questo blocco.
                 const error = new Error(data?.errore || `Richiesta non riuscita (${response.status})`);
                 error.status = response.status;

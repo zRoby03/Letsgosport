@@ -236,53 +236,113 @@ Object.assign(window.app, {
         document.querySelectorAll('.nome-nav').forEach(el => el.remove());
     },
 
-    // controllaSeLoggato: Chiede il profilo al backend e ricostruisce lo stato del frontend dalla sessione esistente.
-    // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
+    statoSessione: 'checking',
+    versioneSessione: 0,
+
+    aggiornaControlliSessione(ruolo) {
+        const visibile = (id, show) => document.getElementById(id)?.classList.toggle('hidden', !show);
+        for (const id of ['btn-profilo', 'btn-logout', 'btn-chat', 'container-saluto']) visibile(id, !!ruolo);
+        for (const id of ['btn-login-nav', 'btn-registrati-nav', 'btn-login-home']) visibile(id, !ruolo);
+        for (const id of ['btn-admin', 'btn-admin-profilo']) visibile(id, ruolo === 'ADMIN');
+        for (const id of ['btn-coach', 'btn-coach-profilo']) visibile(id, ruolo === 'COACH');
+        if (ruolo !== 'ADMIN') visibile('btn-avvia-chiamata', false);
+    },
+
+    applicaSessione(dati) {
+        const user = dati.utente;
+        if (!user?.id || !['PARTNER', 'ADMIN', 'COACH'].includes(user.ruolo)) throw new Error('Profilo non valido.');
+        if (this.mioId && this.mioId !== user.id) return this.azzeraSessione('anonymous');
+        this.versioneSessione++;
+        this.statoSessione = 'authenticated';
+        this.mioId = user.id;
+        this.mieIscrizioniCorsi = (dati.iscrizioni || []).map(c => c.id);
+        this.mieIscrizioniGare = (dati.iscrizioni_gare || []).map(g => g.id);
+        this.aggiornaUINavbar(user);
+        this.aggiornaControlliSessione(user.ruolo);
+        this.connettiChat?.();
+        return true;
+    },
+
+    azzeraSessione(stato) {
+        if (this.ripristinoInCorso) return;
+        const avevaDati = !!this.utenteCorrente || !!this.mioId;
+        this.versioneSessione++;
+        this.statoSessione = stato;
+        this.mioId = this.mioRuolo = this.utenteCorrente = undefined;
+        this.mieIscrizioniCorsi = [];
+        this.mieIscrizioniGare = [];
+        this.stanzeChatById?.clear();
+        this.inviiDaConfermare?.clear();
+        this._utentiAdminCache = [];
+        this._coachesAdminCache = [];
+        this._corsiAdminCache = [];
+        this._gareAdminCache = [];
+        this._coachCourses = [];
+        this.aggiornaControlliSessione();
+        if (stato === 'unavailable') {
+            this.backendDisponibile = false;
+            this.mostraStatoBackend('Verifica della sessione non disponibile. Riprova.');
+        }
+        if (!avevaDati) return;
+
+        // Un nuovo documento elimina anche modali, form e cache private dei singoli moduli.
+        this.ripristinoInCorso = true;
+        this.fermaMonitoraggioTrafficoChiamate?.();
+        this.fermaRegistrazioneVocale?.(true);
+        window.socket?.disconnect?.();
+        this.chiudiChiamata?.();
+        if (stato === 'unavailable') {
+            const banner = document.getElementById('stato-backend');
+            document.body.replaceChildren(banner);
+            return;
+        }
+        document.body.replaceChildren();
+        history.replaceState(null, '', '#home');
+        window.location.reload();
+    },
+
+    segnalaCambioSessione() {
+        try { localStorage.setItem('lgs-session-change', String(Date.now())); }
+        catch { /* Il socket e la verifica al rientro restano attivi. */ }
+    },
+
     async controllaSeLoggato() {
+        this.statoSessione = 'checking';
+        const versione = this.versioneSessione;
         try {
-            // dati: Dati ricevuti dall’API o dall’evento di questo blocco.
             const dati = await this.apiRequest('/api/profilo');
-
-            window.app.mioId = dati.utente.id;
-            // Trasforma l’elemento corrente nel valore da inserire nella nuova raccolta.
-            // Riceve: c (iscrizione al corso).
-            window.app.mieIscrizioniCorsi = dati.iscrizioni.map(c => c.id);
-            // Trasforma l’elemento corrente nel valore da inserire nella nuova raccolta.
-            // Riceve: g (iscrizione alla gara).
-            window.app.mieIscrizioniGare = dati.iscrizioni_gare.map(g => g.id);
-
-            this.aggiornaUINavbar(dati.utente);
-
-            document.getElementById('btn-profilo')?.classList.remove('hidden');
-            document.getElementById('btn-logout')?.classList.remove('hidden');
-            document.getElementById('btn-login-nav')?.classList.add('hidden');
-            document.getElementById('btn-registrati-nav')?.classList.add('hidden');
-            document.getElementById('btn-login-home')?.classList.add('hidden');
-            document.getElementById('btn-chat')?.classList.remove('hidden');
-
-            if (typeof this.connettiChat === 'function') this.connettiChat();
-
-            // isAdmin: Indicatore booleano che controlla la condizione descritta dal nome.
-            const isAdmin = dati.utente.ruolo === 'ADMIN';
-            // isCoach: Indicatore booleano che controlla la condizione descritta dal nome.
-            const isCoach = dati.utente.ruolo === 'COACH';
-            document.getElementById('btn-admin')?.classList.toggle('hidden', !isAdmin);
-            document.getElementById('btn-admin-profilo')?.classList.toggle('hidden', !isAdmin);
-            document.getElementById('btn-coach')?.classList.toggle('hidden', !isCoach);
-            document.getElementById('btn-coach-profilo')?.classList.toggle('hidden', !isCoach);
+            if (versione === this.versioneSessione) return this.applicaSessione(dati);
         } catch (error) {
-            // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
-            if (error.status !== 401) console.error('Controllo sessione fallito:', error);
-            document.getElementById('btn-login-nav')?.classList.remove('hidden');
-            document.getElementById('btn-registrati-nav')?.classList.remove('hidden');
-            document.getElementById('btn-login-home')?.classList.remove('hidden');
+            if (versione === this.versioneSessione) this.azzeraSessione(error.status === 401 ? 'anonymous' : 'unavailable');
         } finally {
-            if(typeof this.nascondiSplash === 'function') this.nascondiSplash();
+            this.nascondiSplash?.();
+        }
+        return false;
+    },
+
+    async verificaAccesso() {
+        if (this.ripristinoInCorso) return null;
+        if (!this.mioId) {
+            if (this.statoSessione !== 'checking' || !await this.controllaSeLoggato()) return null;
+            return this.mioRuolo;
+        }
+        const versione = this.versioneSessione;
+        try {
+            const sessione = await this.apiRequest('/api/session');
+            if (versione !== this.versioneSessione) return null;
+            if (sessione.id !== this.mioId || sessione.ruolo !== this.utenteCorrente?.ruolo) {
+                this.azzeraSessione('anonymous');
+                return null;
+            }
+            this.mioRuolo = sessione.ruolo;
+            this.aggiornaControlliSessione(sessione.ruolo);
+            return sessione.ruolo;
+        } catch {
+            if (versione === this.versioneSessione) this.azzeraSessione('unavailable');
+            return null;
         }
     },
 
-    // eseguiLogin: Legge il form, invia credenziali e token reCAPTCHA e aggiorna la pagina dopo il login.
-    // È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
     async eseguiLogin() {
         // emailScritta: Valore letto dal campo HTML da validare o inviare.
         const emailScritta = document.getElementById('input-email').value;
@@ -303,42 +363,14 @@ Object.assign(window.app, {
                 body: { email: emailScritta, password: passwordScritta, recaptchaToken }
             });
 
-            window.app.mioId = risultato.utente.id;
-            // Trasforma l’elemento corrente nel valore da inserire nella nuova raccolta.
-            // Riceve: c (iscrizione al corso).
-            window.app.mieIscrizioniCorsi = risultato.iscrizioni ? risultato.iscrizioni.map(c => c.id) : [];
-            // Trasforma l’elemento corrente nel valore da inserire nella nuova raccolta.
-            // Riceve: g (iscrizione alla gara).
-            window.app.mieIscrizioniGare = risultato.iscrizioni_gare ? risultato.iscrizioni_gare.map(g => g.id) : [];
-            document.getElementById('btn-login-nav')?.classList.add('hidden');
-            document.getElementById('btn-registrati-nav')?.classList.add('hidden');
-
+            if (!this.applicaSessione(risultato)) return;
+            this.segnalaCambioSessione();
+            document.getElementById('input-password').value = '';
             this.chiudiModale('modale-login');
-            if(typeof this.mostraNotifica === 'function') this.mostraNotifica("Bentornato, " + risultato.utente.nome + ".", "success");
-
-            this.aggiornaUINavbar(risultato.utente);
-
-            document.getElementById('btn-profilo')?.classList.remove('hidden');
-            document.getElementById('btn-logout')?.classList.remove('hidden');
-            document.getElementById('btn-login-nav')?.classList.add('hidden');
-            document.getElementById('btn-registrati-nav')?.classList.add('hidden');
-            document.getElementById('btn-login-home')?.classList.add('hidden');
-            document.getElementById('btn-chat')?.classList.remove('hidden');
-
-            if (typeof this.connettiChat === 'function') this.connettiChat();
-
-            // isAdmin: Indicatore booleano che controlla la condizione descritta dal nome.
-            const isAdmin = risultato.utente.ruolo === 'ADMIN';
-            // isCoach: Indicatore booleano che controlla la condizione descritta dal nome.
-            const isCoach = risultato.utente.ruolo === 'COACH';
-            document.getElementById('btn-admin')?.classList.toggle('hidden', !isAdmin);
-            document.getElementById('btn-admin-profilo')?.classList.toggle('hidden', !isAdmin);
-            document.getElementById('btn-coach')?.classList.toggle('hidden', !isCoach);
-            document.getElementById('btn-coach-profilo')?.classList.toggle('hidden', !isCoach);
-
+            this.mostraNotifica?.('Bentornato, ' + risultato.utente.nome + '.', 'success');
             this.resettaRecaptcha('modale-login');
             // Esegue l’azione alla scadenza del temporizzatore previsto.
-            setTimeout(() => { this.naviga('profilo'); }, 500);
+            this.naviga('profilo');
         } catch (error) {
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
             if(typeof this.mostraNotifica === 'function') this.mostraNotifica(this.apiErrorMessage(error), "error");
@@ -396,7 +428,8 @@ Object.assign(window.app, {
         try {
             // method: Metodo HTTP che identifica l’operazione richiesta al backend.
             await this.apiRequest('/api/logout', { method: 'POST' });
-            window.location.reload(); 
+            this.segnalaCambioSessione();
+            this.azzeraSessione('anonymous');
         } catch (error) { 
             // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.
             this.mostraNotifica?.(this.apiErrorMessage(error, 'Errore durante il logout.'), 'error');

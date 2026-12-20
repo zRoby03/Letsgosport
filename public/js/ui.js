@@ -120,37 +120,25 @@ Object.assign(window.app, {
         // Restituisce il criterio per individuare il primo elemento corrispondente.
         // Riceve: key (chiave della raccolta).
         const pagina = Object.keys(indirizziPagine).find(key => indirizziPagine[key] === hash) || 'home';
-        if (!this.naviga(pagina, { aggiornaIndirizzo: false })) {
-            this.naviga('home', { aggiornaIndirizzo: false });
-        }
+        return this.naviga(pagina, { aggiornaIndirizzo: false });
     },
 
-    // naviga: Cambia sezione visibile, aggiorna navigazione e indirizzo quando richiesto.
-    // Riceve: idPagina (id della sezione da mostrare); aggiornaIndirizzo (se aggiornare il riferimento
-    // nell’indirizzo).
-    naviga(idPagina, { aggiornaIndirizzo = true } = {}) {
-        if (idPagina === 'chat' && !window.app.mioId) {
-            this.mostraNotifica?.('Accedi per usare la chat.', 'warning');
-            this.apriModale?.('modale-login');
-            return;
-        }
-        if (idPagina === 'profilo' && !window.app.mioId) {
-            this.mostraNotifica?.('Accedi per aprire la tua area personale.', 'warning');
-            this.apriModale?.('modale-login');
-            return;
-        }
-        // Gestisce questo caso di ingresso o di stato con l’esito anticipato indicato nel ramo.
-        if (idPagina === 'admin' && window.app.utenteCorrente?.ruolo !== 'ADMIN') {
-            this.mostraNotifica?.('Area riservata agli amministratori.', 'warning');
-            return;
-        }
-        // Gestisce questo caso di ingresso o di stato con l’esito anticipato indicato nel ramo.
-        if (idPagina === 'coach' && window.app.utenteCorrente?.ruolo !== 'COACH') {
-            this.mostraNotifica?.('Area riservata ai coach.', 'warning');
-            return;
+    async naviga(idPagina, { aggiornaIndirizzo = true } = {}) {
+        const richiesta = this.ultimaNavigazione = (this.ultimaNavigazione || 0) + 1;
+        if (['chat', 'profilo', 'admin', 'coach'].includes(idPagina)) {
+            document.querySelectorAll('.sezione-pagina').forEach(el => el.classList.add('hidden'));
+            const ruolo = await this.verificaAccesso();
+            if (richiesta !== this.ultimaNavigazione || this.ripristinoInCorso) return false;
+            const necessario = { admin: 'ADMIN', coach: 'COACH' }[idPagina];
+            if (!ruolo || (necessario && ruolo !== necessario)) {
+                if (this.statoSessione !== 'unavailable') history.replaceState(null, '', '#home');
+                this.naviga('home', { aggiornaIndirizzo: false });
+                if (this.statoSessione === 'anonymous') this.apriModale?.('modale-login');
+                else if (ruolo) this.mostraNotifica?.('Non hai accesso a questa area.', 'warning');
+                return false;
+            }
         }
 
-        // sezioneScelta: Elemento DOM pagina-: viene letto o aggiornato da questo blocco.
         const sezioneScelta = document.getElementById('pagina-' + idPagina);
         if (!sezioneScelta || !indirizziPagine[idPagina]) return false;
         // hash: Risultato del calcolo o del controllo applicato ai valori del blocco.
@@ -720,7 +708,7 @@ Object.assign(window.app, {
             attrs: { type: 'button' }
         });
         // isLoggato: Indicatore booleano che controlla la condizione descritta dal nome.
-        const isLoggato = window.app.mioId !== undefined;
+        const isLoggato = this.statoSessione === 'authenticated';
         // isIscritto: Esito booleano del controllo di presenza o corrispondenza.
         const isIscritto = window.app.mieIscrizioniCorsi?.includes(corso.id);
 
@@ -804,7 +792,7 @@ Object.assign(window.app, {
             attrs: { type: 'button' }
         });
         // isLoggato: Indicatore booleano che controlla la condizione descritta dal nome.
-        const isLoggato = window.app.mioId !== undefined;
+        const isLoggato = this.statoSessione === 'authenticated';
         // isIscritto: Esito booleano del controllo di presenza o corrispondenza.
         const isIscritto = window.app.mieIscrizioniGare?.includes(gara.id);
 

@@ -13,9 +13,7 @@ const { turnTrafficBudget } = require('../config/turn-traffic');
 // MIME, firme dei file e salvataggio.
 const { uploadCopertina } = require('../config/upload');
 // deleteUserSessions: Elimina dal database le sessioni appartenenti all’utente indicato.
-// hasCurrentRole: Confronta il ruolo nella sessione con quello attuale nel database; restituisce true solo se
-// coincidono.
-const { deleteUserSessions, hasCurrentRole } = require('../utils/session-access');
+const { deleteUserSessions, requireRole } = require('../utils/session-access');
 const { eraseAccount, drainMediaDeletionQueue } = require('../utils/account-deletion');
 // removeUploadedFile: Rimuove un upload generato dall’applicazione; restituisce l’esito senza propagare errori di
 // cancellazione.
@@ -36,22 +34,10 @@ const {
     validateRace
 } = require('../utils/validation');
 
-// checkAdmin: Fa proseguire la richiesta soltanto se la sessione appartiene a un amministratore con ruolo ancora
-// valido.
-// Riceve: req (richiesta HTTP); res (risposta HTTP); next (passaggio al middleware successivo).
-// È async: restituisce una Promise; await sospende questa funzione fino al completamento dell’operazione attesa.
-async function checkAdmin(req, res, next) {
-    // user: Dati dell’utente coinvolto in questo blocco.
-    const user = req.session.utenteLoggato;
-    // Se il controllo non permette l’accesso, termina la richiesta con lo stato HTTP indicato.
-    if (user?.ruolo !== 'ADMIN' || !await hasCurrentRole(user)) {
-        return res.status(403).json({ errore: 'Accesso negato. Area riservata.' });
-    }
-    next();
-}
+router.use(requireRole('ADMIN'));
 
 // I consumi sono visibili soltanto agli amministratori ancora autorizzati nel database.
-router.get('/chiamate/traffico', checkAdmin, async (req, res) => {
+router.get('/chiamate/traffico', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await turnTrafficBudget.refresh());
 });
@@ -172,8 +158,6 @@ function handleWriteError(res, error, fallbackMessage, uploadedFile) {
         errore: status === 500 ? fallbackMessage : error.message
     });
 }
-
-router.use(checkAdmin);
 
 // Gestisce la rotta GET /utenti e invia la risposta HTTP prevista.
 // Riceve: req (richiesta HTTP); res (risposta HTTP).
@@ -388,7 +372,7 @@ router.put('/corsi/:id', uploadCopertina, async (req, res) => {
         await ensureAssignableCoachAsync(course.coach_id);
         // existingCourses: Dati restituiti dal database al completamento della query.
         // Legge i dati necessari dal database; i segnaposto ? ricevono i valori separati dai parametri.
-        const existingCourses = await queryAsync('SELECT propic FROM corsi WHERE id = ? LIMIT 1', [courseId]);
+        const existingCourses = await queryAsync('SELECT propic, coach_id FROM corsi WHERE id = ? LIMIT 1', [courseId]);
         if (existingCourses.length === 0) {
             removeUploadedFile(req.file);
             return res.status(404).json({ errore: 'Corso non trovato.' });
@@ -426,6 +410,10 @@ router.put('/corsi/:id', uploadCopertina, async (req, res) => {
         }
 
         if (req.file) removeUploadedFileIfUnused(oldImage, db);
+        const previousCoach = existingCourses[0].coach_id;
+        if (previousCoach && previousCoach !== course.coach_id) {
+            await req.app.locals.revokeRoom(previousCoach, 'corso_' + courseId);
+        }
         res.json({ messaggio: 'Corso modificato.' });
     } catch (error) {
         // error: errore intercettato dal catch; il blocco decide come rispondere o propagarlo.

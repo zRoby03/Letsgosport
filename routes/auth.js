@@ -24,6 +24,12 @@ const {
 
 // router: Router Express che raggruppa gli endpoint di questo modulo.
 const router = express.Router();
+const { requireAuth } = require('../utils/session-access');
+
+router.get('/session', requireAuth, (req, res) => {
+    const { id, ruolo } = req.verifiedUser;
+    res.json({ id, ruolo });
+});
 // saltRounds: Costo di lavoro usato da bcrypt per calcolare l’hash della password.
 const saltRounds = 10;
 // RECAPTCHA_SECRET_KEY: Credenziale del backend per verificare reCAPTCHA con il provider.
@@ -262,7 +268,9 @@ router.post('/login', limitAuthAttempts(60), async (req, res) => {
             queryAsync('SELECT gara_id AS id FROM enrollments_gare WHERE user_id = ?', [user.id])
         ]);
 
+        const previousSession = req.sessionID;
         await regenerateSession(req);
+        req.app.locals.revokeSessionSockets(previousSession);
         req.session.utenteLoggato = user;
         await saveSession(req);
 
