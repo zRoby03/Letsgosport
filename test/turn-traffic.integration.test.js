@@ -25,10 +25,13 @@ test('quota TURN SQL: migrazione, lock, rollback, riavvio e cambio mese', {
     pool = mysql.createPool({ ...rootConfig, database, connectionLimit: 4 });
     const migration = fs.readFileSync(path.join(__dirname, '../database/migrations/005_turn_traffic_budget.sql'), 'utf8')
         .replace(/^--.*$/gm, '').split(';').map(sql => sql.trim()).filter(Boolean);
-    assert.equal(migration.length, SCHEMA.length);
+    await pool.query('CREATE TABLE schema_migrations (name VARCHAR(150) NOT NULL UNIQUE)');
+    assert.equal(migration.length, SCHEMA.length + 1);
     for (const statement of migration) await pool.query(statement);
     // Applicare nuovamente la migrazione non cancella consumi o credenziali.
     for (const statement of migration) await pool.query(statement);
+    const [versions] = await pool.query('SELECT name FROM schema_migrations');
+    assert.deepEqual(versions, [{ name: '005_turn_traffic_budget' }]);
     const config = readConfig({ CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), TURN_KEY_ID: 'b'.repeat(32),
         TURN_KEY_API_TOKEN: 'test-turn-token', CLOUDFLARE_ANALYTICS_API_TOKEN: 'test-analytics-token',
         TURN_TRAFFIC_LIMIT_BYTES: '100' });

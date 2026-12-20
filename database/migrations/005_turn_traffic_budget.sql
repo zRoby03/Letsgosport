@@ -18,3 +18,5 @@ CREATE TABLE IF NOT EXISTS turn_issued_credentials (
     PRIMARY KEY (account_id, key_id, username),
     KEY active_credentials (account_id, revoked_at, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+INSERT IGNORE INTO schema_migrations (name) VALUES ('005_turn_traffic_budget');
